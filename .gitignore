@@ -1,0 +1,18 @@
+# Secrets — never commit (note: .env.example stays tracked)
+.env
+
+# Python environments / caches
+.venv/
+__pycache__/
+*.py[cod]
+
+# Model artefacts & checkpoints
+*.gguf
+models/
+checkpoints/
+outputs/
+
+# Generated datasets (seeds.jsonl is the tracked source)
+data/raw_dataset.jsonl
+data/train.jsonl
+data/val.jsonl

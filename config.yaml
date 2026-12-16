@@ -1,0 +1,66 @@
+# Mahoraga-4B distillation configuration.
+# Copy .env.example to .env and fill secrets there; never commit real keys.
+
+base_model: "unsloth/Qwen3-4B-unsloth-bnb-4bit"   # 4-bit quantised build for Colab T4 training
+base_model_full: "Qwen/Qwen3-4B"                  # upstream base (used in the model card)
+hub_base_model: "Qwen/Qwen3-4B"
+
+teacher_model: "deepseek/deepseek-v4.1-flash-1214:free"  # DeepSeek-V4.1-Flash-1214 via OpenRouter; override via TEACHER_MODEL in .env
+teacher_base_url: "https://openrouter.ai/api/v1"         # override via TEACHER_BASE_URL in .env
+
+hf_repo_id: "MadB0i/Mahoraga-4B-DeepSeek-V4.1-Flash-1214-Distill-GGUF"
+dataset_repo_id: "MadB0i/mahoraga-sec-dataset"
+
+paths:
+  seeds: "data/seeds.jsonl"
+  raw_dataset: "data/raw_dataset.jsonl"
+  train: "data/train.jsonl"
+  val: "data/val.jsonl"
+  eval_cases: "eval/test_cases.jsonl"
+  output_dir: "outputs/mahoraga-4b"
+  drive_dir: "/content/drive/MyDrive/mahoraga-sec"
+
+dataset:
+  target_count: 1200          # default security examples requested from the teacher
+  general_fraction: 0.15      # clean code-review / Linux-debugging samples (baseline fluency)
+  concurrency: 4
+  max_retries: 4
+  temperature: 0.8
+  max_tokens: 8192            # reasoning teachers burn budget in internal CoT; headroom required
+
+training:
+  max_seq_length: 3072
+  load_in_4bit: true
+  fp16: true                  # Colab T4 has no bf16 tensor cores path we rely on
+  bf16: false
+  lora_r: 32
+  lora_alpha: 64
+  lora_dropout: 0.0
+  lora_bias: "none"
+  target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+  use_gradient_checkpointing: "unsloth"
+  per_device_train_batch_size: 1
+  gradient_accumulation_steps: 8
+  optim: "adamw_8bit"
+  learning_rate: 2.0e-4
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.03
+  num_train_epochs: 2
+  max_steps: -1
+  logging_steps: 5
+  save_steps: 50
+  save_total_limit: 3
+  packing: false              # disabled: required for train_on_responses_only
+  seed: 3407
+
+export:
+  quantizations: ["q4_k_m", "q5_k_m", "q6_k", "q8_0"]
+  gguf_dir: "outputs/gguf"
+
+inference:
+  ollama_host: "http://localhost:11434"
+  model_name: "mahoraga-4b"
+  temperature: 0.4
+  top_p: 0.9
+  repeat_penalty: 1.05
+  num_ctx: 8192
