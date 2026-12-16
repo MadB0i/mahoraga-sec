@@ -6,8 +6,11 @@ Checks per record:
   * exactly one properly closed <think>...</think> block
   * sequential [Wheel Turn k/N - PHASE]: markers, 2-5 steps, phases in order
     SCAN -> FINDING -> ADAPTING -> VERIFY -> PATCHED, first SCAN, last PATCHED
+  * boilerplate detection: steps must not be templated/placeholder wording and
+    SCAN/ADAPTING/PATCHED (and FINDING) must cite concrete identifiers from
+    the prompt/answer; trace length ~120-300 tokens (bounds 60-450 approx.)
   * non-empty final output after </think>
-  * approximate token-length bounds (chars/4 heuristic)
+  * approximate token-length bounds (chars/4 heuristic, total <= 2600)
   * deduplication on normalised user+assistant content
 
 Prints balance statistics (domain, kind, turn-count, phase usage) and writes
@@ -29,11 +32,93 @@ PHASE_ORDER = ["SCAN", "FINDING", "ADAPTING", "VERIFY", "PATCHED"]
 WHEEL_RE = re.compile(r"\[Wheel Turn (\d+)/(\d+) - ([A-Z]+)\]:")
 
 MIN_TOKENS = 120        # approximate, chars/4
-MAX_TOKENS = 3072       # training max_seq_length
+MAX_TOKENS = 2600       # total sample bound (trace ~120-300 tokens + prompt/answer)
 
 
 def approx_tokens(text: str) -> int:
     return max(1, len(text) // 4)
+
+
+# Boilerplate/placeholder trace detection. Keep in sync with generate_dataset.py.
+GENERIC_TRACE_PHRASES = [
+    "reviewed the supplied artefact",
+    "reviewed the supplied artifact",
+    "traced untrusted input across the trust boundary to the affected sink",
+    "replaced the unsafe pattern with the standard safe mechanism",
+    "standard safe mechanism detailed below",
+    "detailed below, not ad-hoc filtering",
+    "finalised the production-ready fix: the hardened fix in the answer below",
+    "finalized the production-ready fix: the hardened fix",
+    "the hardened fix in the answer below",
+]
+PLACEHOLDER_TRACE_RE = re.compile(
+    r"<[a-z_][a-z0-9_]*\s*[>/]|\bTODO\b|\bTBD\b|\blorem\b", re.I
+)
+_TRACE_STOPWORDS = {
+    "the", "and", "with", "from", "this", "that", "into", "over", "under", "such",
+    "than", "then", "when", "which", "while", "these", "those", "there", "their",
+    "have", "has", "are", "was", "were", "will", "would", "should", "could",
+    "about", "between", "through", "against", "without", "within",
+    "reviewed", "supplied", "artefact", "artifact", "traced", "boundary",
+    "affected", "pattern", "standard", "mechanism", "detailed", "below",
+    "replaced", "finalised", "finalized", "production", "answer",
+}
+
+
+def _concrete_token_sets(*texts: str):
+    """Strong = identifier-like tokens; weak = long technical words (lowercased)."""
+    strong: set[str] = set()
+    weak: set[str] = set()
+    for text in texts:
+        if not text:
+            continue
+        for span in re.findall(r"`([^`]{1,60})`", text):
+            for tok in re.findall(r"[A-Za-z0-9_.\-/]{2,}", span):
+                if len(tok) >= 4:
+                    strong.add(tok.lower())
+        for tok in re.findall(r"[A-Za-z][A-Za-z0-9_.\-/]*", text):
+            low = tok.lower()
+            identifier_like = (
+                "_" in tok or "." in tok or "/" in tok or "-" in tok
+                or any(c.isdigit() for c in tok)
+                or (any(c.isupper() for c in tok[1:]) and any(c.islower() for c in tok))
+            )
+            if identifier_like and len(low) >= 3:
+                strong.add(low)
+            if len(low) >= 7 and low not in _TRACE_STOPWORDS:
+                weak.add(low)
+    return strong - _TRACE_STOPWORDS, weak - _TRACE_STOPWORDS
+
+
+def _trace_step_problems(think: str, source_texts: tuple[str, ...]) -> list[str]:
+    """Reject templated/placeholder/non-specific Wheel steps."""
+    problems: list[str] = []
+    matches = list(WHEEL_RE.finditer(think))
+    strong, weak = _concrete_token_sets(*source_texts)
+    for i, m in enumerate(matches):
+        seg_end = matches[i + 1].start() if i + 1 < len(matches) else len(think)
+        step = think[m.end():seg_end].strip()
+        phase = m.group(3)
+        label = f"Wheel Turn {i + 1} ({phase})"
+        if len(step) < 35:
+            problems.append(f"{label} too thin (<35 chars)")
+        flat = re.sub(r"\s+", " ", step.lower())
+        for phrase in GENERIC_TRACE_PHRASES:
+            if phrase in flat:
+                problems.append(f"{label} boilerplate wording: {phrase!r}")
+                break
+        if PLACEHOLDER_TRACE_RE.search(step):
+            problems.append(f"{label} placeholder wording")
+        if source_texts and any(source_texts):
+            words = set(re.findall(r"[a-z0-9_.\-/]{3,}", step.lower()))
+            strong_hits = words & strong
+            weak_hits = words & weak
+            if phase in ("FINDING", "PATCHED"):
+                if not strong_hits:
+                    problems.append(f"{label} cites no concrete identifier from prompt/answer")
+            elif not strong_hits and len(weak_hits) < 2:
+                problems.append(f"{label} cites no concrete identifier from prompt/answer")
+    return problems
 
 
 def validate_record(rec: dict) -> list[str]:
@@ -83,6 +168,12 @@ def validate_record(rec: dict) -> list[str]:
             problems.append(f"phases out of order: {[p for _, _, p in marks]}")
         if marks[0][2] != "SCAN" or marks[-1][2] != "PATCHED":
             problems.append("first step must be SCAN, last must be PATCHED")
+
+    if 2 <= len(marks) <= 5:
+        think_tokens = approx_tokens(think)
+        if think_tokens < 60 or think_tokens > 450:
+            problems.append(f"trace length ~{think_tokens} tokens outside 60-450 (target ~120-300)")
+        problems.extend(_trace_step_problems(think, (contents[1], final)))
 
     total_tokens = approx_tokens("\n".join(contents))
     if total_tokens < MIN_TOKENS:

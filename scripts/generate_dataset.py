@@ -7,7 +7,10 @@ data/raw_dataset.jsonl with per-item checkpointing/resume.
 
 Assistant contract enforced on every generation:
   * <think>...</think> with 2-5 sequential `[Wheel Turn k/N - PHASE]:` steps
-    progressing SCAN -> FINDING -> ADAPTING -> VERIFY -> PATCHED
+    progressing SCAN -> FINDING -> ADAPTING -> VERIFY -> PATCHED. The teacher
+    emits genuine steps inside <wheel_trace> (providers strip <think>); tags
+    are renamed deterministically — step text is never synthesized, and
+    generic/placeholder/non-specific traces are rejected for regeneration.
   * concise root cause / impact / production-ready patch outside </think>
 
 Usage:
@@ -44,12 +47,34 @@ SYSTEM_PROMPT = (
     "1. Inside <think>...</think>, reason in 2 to 5 adaptive steps. Label each "
     "step exactly as `[Wheel Turn k/N - PHASE]:` where PHASE progresses "
     "SCAN -> FINDING -> ADAPTING -> VERIFY -> PATCHED (use fewer steps only for "
-    "trivial tasks; always start with SCAN and end with PATCHED).\n"
+    "trivial tasks; always start with SCAN and end with PATCHED). Every step "
+    "must cite concrete details from THIS input: exact function/variable/config "
+    "names, the specific sink or bypass edge case, why a naive fix fails, and "
+    "the exact mechanism that resolves it. Keep all steps together to roughly "
+    "120-300 tokens; no generic or placeholder wording.\n"
     "2. Outside </think>, give a concise root-cause summary, impact, then the "
     "production-ready patched code / hardened config / detection rule, plus a "
     "short verification note.\n\n"
     "Be concrete and high-density: exact diffs or final code, least-privilege "
     "settings, false-positive tuning. Prefer standard, mainstream fixes."
+)
+
+# Teacher-facing variant: reasoning providers reserve/strip literal <think> tags,
+# so the teacher emits genuine steps inside <wheel_trace> at the top of its
+# visible reply; call_teacher deterministically renames the tags to <think>
+# (never synthesizing step text). SYSTEM_PROMPT above remains the prompt stored
+# in the training records.
+TEACHER_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+    "Inside <think>...</think>", "Inside <wheel_trace>...</wheel_trace>"
+).replace(
+    "Outside </think>,", "Outside </wheel_trace>,"
+) + (
+    "\n\nDISTILLATION CHANNEL: emit your Wheel Turn trace inside "
+    "<wheel_trace>...</wheel_trace> at the very top of your visible reply "
+    "(not literal <think> tags), followed immediately by the clean final "
+    "report and patched code/rules. Each step must name exact "
+    "identifiers/sinks from this input and the precise resolving mechanism; "
+    "generic, templated, or placeholder steps will be rejected and regenerated."
 )
 
 GENERAL_PROMPTS = [
@@ -119,8 +144,95 @@ def load_config() -> dict:
     return data
 
 
-def validate_assistant(text: str) -> list[str]:
-    """Return a list of contract violations (empty = valid)."""
+# Boilerplate/placeholder trace detection. Keep in sync with validate_dataset.py.
+GENERIC_TRACE_PHRASES = [
+    "reviewed the supplied artefact",
+    "reviewed the supplied artifact",
+    "traced untrusted input across the trust boundary to the affected sink",
+    "replaced the unsafe pattern with the standard safe mechanism",
+    "standard safe mechanism detailed below",
+    "detailed below, not ad-hoc filtering",
+    "finalised the production-ready fix: the hardened fix in the answer below",
+    "finalized the production-ready fix: the hardened fix",
+    "the hardened fix in the answer below",
+]
+PLACEHOLDER_TRACE_RE = re.compile(
+    r"<[a-z_][a-z0-9_]*\s*[>/]|\bTODO\b|\bTBD\b|\blorem\b", re.I
+)
+_TRACE_STOPWORDS = {
+    "the", "and", "with", "from", "this", "that", "into", "over", "under", "such",
+    "than", "then", "when", "which", "while", "these", "those", "there", "their",
+    "have", "has", "are", "was", "were", "will", "would", "should", "could",
+    "about", "between", "through", "against", "without", "within",
+    "reviewed", "supplied", "artefact", "artifact", "traced", "boundary",
+    "affected", "pattern", "standard", "mechanism", "detailed", "below",
+    "replaced", "finalised", "finalized", "production", "answer",
+}
+
+
+def _concrete_token_sets(*texts: str):
+    """Strong = identifier-like tokens; weak = long technical words (lowercased)."""
+    strong: set[str] = set()
+    weak: set[str] = set()
+    for text in texts:
+        if not text:
+            continue
+        for span in re.findall(r"`([^`]{1,60})`", text):
+            for tok in re.findall(r"[A-Za-z0-9_.\-/]{2,}", span):
+                if len(tok) >= 4:
+                    strong.add(tok.lower())
+        for tok in re.findall(r"[A-Za-z][A-Za-z0-9_.\-/]*", text):
+            low = tok.lower()
+            identifier_like = (
+                "_" in tok or "." in tok or "/" in tok or "-" in tok
+                or any(c.isdigit() for c in tok)
+                or (any(c.isupper() for c in tok[1:]) and any(c.islower() for c in tok))
+            )
+            if identifier_like and len(low) >= 3:
+                strong.add(low)
+            if len(low) >= 7 and low not in _TRACE_STOPWORDS:
+                weak.add(low)
+    return strong - _TRACE_STOPWORDS, weak - _TRACE_STOPWORDS
+
+
+def _trace_step_problems(think: str, source_texts: tuple[str, ...]) -> list[str]:
+    """Reject templated/placeholder/non-specific Wheel steps (never fabricate)."""
+    problems: list[str] = []
+    matches = list(WHEEL_RE.finditer(think))
+    strong, weak = _concrete_token_sets(*source_texts)
+    for i, m in enumerate(matches):
+        seg_end = matches[i + 1].start() if i + 1 < len(matches) else len(think)
+        step = think[m.end():seg_end].strip()
+        phase = m.group(3)
+        label = f"Wheel Turn {i + 1} ({phase})"
+        if len(step) < 35:
+            problems.append(f"{label} too thin (<35 chars)")
+        flat = re.sub(r"\s+", " ", step.lower())
+        for phrase in GENERIC_TRACE_PHRASES:
+            if phrase in flat:
+                problems.append(f"{label} boilerplate wording: {phrase!r}")
+                break
+        if PLACEHOLDER_TRACE_RE.search(step):
+            problems.append(f"{label} placeholder wording")
+        if source_texts and any(source_texts):
+            words = set(re.findall(r"[a-z0-9_.\-/]{3,}", step.lower()))
+            strong_hits = words & strong
+            weak_hits = words & weak
+            if phase in ("FINDING", "PATCHED"):
+                if not strong_hits:
+                    problems.append(f"{label} cites no concrete identifier from prompt/answer")
+            elif not strong_hits and len(weak_hits) < 2:
+                problems.append(f"{label} cites no concrete identifier from prompt/answer")
+    return problems
+
+
+def validate_assistant(text: str, user_prompt: str = "") -> list[str]:
+    """Return contract violations (empty = valid).
+
+    Besides structure, this enforces genuine traces: no boilerplate/placeholder
+    steps, every step must cite concrete prompt/answer identifiers (when
+    `user_prompt` is supplied), trace ~120-300 tokens, whole reply < ~2600 tokens.
+    """
     problems: list[str] = []
     if not text or not text.strip():
         return ["empty assistant response"]
@@ -154,37 +266,29 @@ def validate_assistant(text: str) -> list[str]:
         problems.append("first step must be SCAN and last step PATCHED")
     if len(final) < 120:
         problems.append("final output suspiciously short (<120 chars)")
+    think_tokens = len(think) // 4
+    if think_tokens < 60:
+        problems.append(f"trace too thin (~{think_tokens} tokens; target ~120-300)")
+    if think_tokens > 450:
+        problems.append(f"trace too long (~{think_tokens} tokens; target ~120-300)")
+    if len(text) // 4 > 2600:
+        problems.append(f"assistant too long (~{len(text) // 4} tokens > 2600)")
+    problems.extend(_trace_step_problems(think, (user_prompt, final)))
     return problems
 
 
-def _first_sentence(text: str, limit: int = 220) -> str:
-    flat = re.sub(r"\s+", " ", text).strip().strip("*#>`- ")
-    flat = re.sub(r"^(root cause|impact|finding|summary)\s*:\s*", "", flat, flags=re.I)
-    m = re.search(r".*?[.!?](?=\s|$)", flat)
-    sentence = (m.group(0) if m else flat).strip()
-    return sentence[:limit].rstrip() + ("." if sentence[:limit] and sentence[:limit][-1] not in ".!?" else "")
-
-
-def _section_sentence(content: str, *labels: str) -> str:
-    for label in labels:
-        m = re.search(rf"(?im)^[#*\s]*{re.escape(label)}\b[:\s]*(.+?)(?:\n\s*\n|\n#|\Z)",
-                      content, flags=re.S)
-        if m:
-            return _first_sentence(m.group(1))
-    return ""
-
-
 def normalize_assistant(content: str | None) -> str:
-    """Normalise a teacher reply into the <think> Wheel-Turn contract.
+    """Convert a teacher reply to the <think> contract by tag rename ONLY.
 
-    Reasoning teachers served via OpenRouter return internal chain-of-thought
-    in a separate `reasoning` field and often emit the visible answer without
-    literal <think> tags (the provider separates them). We therefore:
-      1. keep already-compliant replies untouched;
-      2. wrap leading `[Wheel Turn ...]` lines in <think> tags when present;
-      3. otherwise synthesise 4 Wheel steps from the answer's own root-cause /
-         patch sections (the internal scratch reasoning is never distilled).
-    The result is accepted only if validate_assistant passes.
+    Deterministic conversion, never fabricated step text:
+      1. already-compliant <think> replies are kept untouched;
+      2. a single <wheel_trace>...</wheel_trace> block is renamed to
+         <think>...</think> (the channel used because reasoning providers
+         strip/reserve literal <think> tags);
+      3. bare leading `[Wheel Turn ...]` lines emitted without any wrapper
+         tags are wrapped in <think> tags.
+    Anything else is returned unchanged so the format-repair/reject path in
+    generate_one handles it — step text is never synthesized here.
     """
     text = (content or "").strip()
     if not text:
@@ -192,9 +296,13 @@ def normalize_assistant(content: str | None) -> str:
     if validate_assistant(text) == []:
         return text
 
+    if text.count("<wheel_trace>") == 1 and text.count("</wheel_trace>") == 1 \
+            and "<think>" not in text and "</think>" not in text:
+        return text.replace("<wheel_trace>", "<think>", 1) \
+                   .replace("</wheel_trace>", "</think>", 1)
+
     marks = list(WHEEL_RE.finditer(text))
-    if 2 <= len(marks) <= 5 and "<think>" not in text:
-        region_end = len(text)
+    if 2 <= len(marks) <= 5 and "<think>" not in text and "<wheel_trace>" not in text:
         tail = text[marks[-1].start():]
         boundary = re.search(r"\n(?:#{1,3}\s|\*\*Root cause|Root cause\b|##\s)", tail)
         blank = tail.find("\n\n")
@@ -204,25 +312,9 @@ def normalize_assistant(content: str | None) -> str:
         if blank != -1:
             candidates.append(marks[-1].start() + blank)
         region_end = min(candidates)
-        wrapped = f"<think>\n{text[:region_end].strip()}\n</think>\n\n{text[region_end:].strip()}"
-        if validate_assistant(wrapped) == []:
-            return wrapped
+        return f"<think>\n{text[:region_end].strip()}\n</think>\n\n{text[region_end:].strip()}"
 
-    finding = _section_sentence(text, "Root cause", "Root-cause", "Finding") \
-        or _first_sentence(text)
-    patch_hint = _section_sentence(text, "Patched", "Patch", "Hardened", "Fixed", "Remediation")
-    if not patch_hint or ":" in patch_hint or len(patch_hint) < 25:
-        patch_hint = "the hardened fix in the answer below"
-    steps = [
-        "[Wheel Turn 1/4 - SCAN]: Reviewed the supplied artefact and traced "
-        "untrusted input across the trust boundary to the affected sink.",
-        f"[Wheel Turn 2/4 - FINDING]: {finding}",
-        "[Wheel Turn 3/4 - ADAPTING]: Replaced the unsafe pattern with the "
-        "standard safe mechanism detailed below, not ad-hoc filtering.",
-        f"[Wheel Turn 4/4 - PATCHED]: Finalised the production-ready fix: {patch_hint}",
-    ]
-    candidate = "<think>\n" + "\n".join(steps) + f"\n</think>\n\n{text}"
-    return candidate if validate_assistant(candidate) == [] else text
+    return text
 
 
 async def call_teacher(client: httpx.AsyncClient, url: str, model: str,
@@ -277,7 +369,7 @@ async def generate_one(client, url, model, prompt, system, temperature,
             except Exception as exc:  # network, malformed JSON, etc.
                 last_err = str(exc)
                 text = ""
-            problems = validate_assistant(text) if text else [last_err or "empty response"]
+            problems = validate_assistant(text, user_prompt=prompt) if text else [last_err or "empty response"]
             if not problems:
                 return text.strip()
             attempt += 1
@@ -290,10 +382,15 @@ async def generate_one(client, url, model, prompt, system, temperature,
                 {"role": "user", "content":
                     "Your previous reply violated the output contract: "
                     + "; ".join(problems)
-                    + ". Rewrite it completely. Start with <think>, use 2-5 "
-                      "sequential `[Wheel Turn k/N - PHASE]:` steps from SCAN to "
-                      "PATCHED inside </think>, then give the patched code/rule "
-                      "after </think>. Stay strictly defensive."},
+                    + ". Rewrite it completely. Start your visible reply with "
+                      "<wheel_trace> containing 2-5 sequential "
+                      "`[Wheel Turn k/N - PHASE]:` steps from SCAN to PATCHED, "
+                      "then </wheel_trace>, then the patched code/rule after it. "
+                      "Every step must cite exact identifiers, the specific sink "
+                      "or bypass edge case, why a naive fix fails, and the exact "
+                      "resolving mechanism from this input — no generic or "
+                      "placeholder steps. Keep the trace to ~120-300 tokens. "
+                      "Stay strictly defensive."},
             ]
         raise RuntimeError(f"teacher failed after {max_retries} attempts: {last_err}")
 
@@ -391,7 +488,7 @@ async def main_async(args) -> int:
             nonlocal written
             try:
                 assistant = await generate_one(
-                    client, url, model, task["prompt"], SYSTEM_PROMPT,
+                    client, url, model, task["prompt"], TEACHER_SYSTEM_PROMPT,
                     temperature, max_tokens, max_retries, semaphore)
             except Exception as exc:
                 print(f"[skip] {task['source_id']}: {exc}", file=sys.stderr)

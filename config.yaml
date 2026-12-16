@@ -5,7 +5,7 @@ base_model: "unsloth/Qwen3-4B-unsloth-bnb-4bit"   # 4-bit quantised build for Co
 base_model_full: "Qwen/Qwen3-4B"                  # upstream base (used in the model card)
 hub_base_model: "Qwen/Qwen3-4B"
 
-teacher_model: "deepseek/deepseek-v4.1-flash-1214:free"  # DeepSeek-V4.1-Flash-1214 via OpenRouter; override via TEACHER_MODEL in .env
+teacher_model: "deepseek/deepseek-v4.1-flash-1214"  # DeepSeek-V4.1-Flash-1214 via OpenRouter (:free returned 404); override via TEACHER_MODEL in .env
 teacher_base_url: "https://openrouter.ai/api/v1"         # override via TEACHER_BASE_URL in .env
 
 hf_repo_id: "MadB0i/Mahoraga-4B-DeepSeek-V4.1-Flash-1214-Distill-GGUF"
