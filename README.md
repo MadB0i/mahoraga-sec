@@ -2,14 +2,15 @@
 
 # mahoraga-sec
 
-**Mahoraga-4B-Nemotron-3.5-Distill-GGUF** — a local, offline,
-strictly defensive AppSec / code-auditing / blue-team LLM distilled from
-NVIDIA Nemotron-3.5-Lightning-30B-A3B (via NVIDIA NIM) onto `Qwen/Qwen3-4B`,
-trainable on a free Kaggle GPU (T4 x2 / P100, single device) and served
-locally via Ollama/GGUF.
+**Mahoraga-4B-Sec-Distill-GGUF** — a local, offline,
+strictly defensive AppSec / code-auditing / blue-team LLM fine-tuned onto
+`Qwen/Qwen3-4B` with a 2-stage curriculum (~3,200 traces: Stage-1 broad
+security/coding/CVE distill, then Stage-2 Wheel-Turn specialization on
+553 custom NVIDIA Nemotron-3.5 traces via NIM), trainable on a free Kaggle
+GPU (T4 x2 / P100, single device) and served locally via Ollama/GGUF.
 
 ```bash
-ollama run hf.co/MadB0i/Mahoraga-4B-Nemotron-3.5-Distill-GGUF:Q4_K_M
+ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
 ```
 
 > Defensive scope only: vulnerability auditing & secure patching (OWASP Top 10),
@@ -40,9 +41,10 @@ data/raw_dataset.jsonl ──► scripts/validate_dataset.py
                                 ▼
                     data/train.jsonl · data/val.jsonl
                                 │
-notebooks/train_kaggle_mahoraga.ipynb   (Kaggle T4 x2/P100: 4-bit Qwen3-4B,
-        │                            QLoRA r=32/α=64 + rsLoRA, responses-only
-        │                            loss, best-checkpoint selection)
+notebooks/train_kaggle_mahoraga.ipynb   (Kaggle T4 x2/P100, 2-stage SFT:
+        │                            Stage 1 broad HF distill ~2,600/1ep LR1.5e-4
+        │                            → Stage 2 Wheel-Turn 615/2ep LR5e-5, rsLoRA,
+        │                            responses-only, best-checkpoint selection)
         ▼
 GGUF quants (q4_k_m · q5_k_m · q8_0) ──► Hugging Face Hub
         │
@@ -68,7 +70,7 @@ python scripts/validate_dataset.py            # → data/train.jsonl, val.jsonl
 #    notebooks/train_kaggle_mahoraga.ipynb (T4 x2/P100, ~30 GB RAM, no Drive)
 
 # 3. Run locally with Ollama
-ollama pull hf.co/MadB0i/Mahoraga-4B-Nemotron-3.5-Distill-GGUF:Q4_K_M
+ollama pull hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
 # …or package your own build:
 ollama create mahoraga-4b -f Modelfile
 
@@ -108,7 +110,7 @@ for piping into scripts/agents.
 | `notebooks/train_kaggle_mahoraga.ipynb` | Kaggle T4 x2/P100 QLoRA training → GGUF → HF Hub |
 | `notebooks/train_mahoraga_4b.ipynb` | Legacy Colab variant (repo IDs updated) |
 | `cli/mahoraga_cli.py` | Rich terminal client with live Wheel-Turn animation |
-| `eval/test_cases.jsonl` + `run_eval.py` | 30-case Base-vs-Mahoraga benchmark |
+| `eval/test_cases.jsonl` + `run_eval.py` | 40-case (30 vulnerable + 10 safe) Base-vs-Mahoraga benchmark with False-Positive Rate |
 | `Modelfile` | Ollama packaging (temp 0.4, top_p 0.9, ctx 8192) |
 | `HF_MODEL_CARD.md` | Hugging Face model card (Apache-2.0) |
 | `kaggle_upload/` | Local staging copies of train/val for Kaggle upload (gitignored) |
@@ -117,14 +119,20 @@ for piping into scripts/agents.
 
 - Base: `unsloth/Qwen3-4B-unsloth-bnb-4bit` (`Qwen/Qwen3-4B` upstream) · Teacher:
   `nvidia/nemotron-3.5-lightning-30b-a3b` via NVIDIA NIM (`TEACHER_BASE_URL`)
-- Models: `MadB0i/Mahoraga-4B-Nemotron-3.5-Distill-GGUF` ·
+- Models: `MadB0i/Mahoraga-4B-Sec-Distill-GGUF` ·
   Dataset: `MadB0i/Mahoraga-Sec-Nemotron-3.5-Traces`
-- QLoRA: `r=32`, `lora_alpha=64`, `use_rslora=True`, all linear projections,
-  `use_gradient_checkpointing="unsloth"`, `max_seq_length=3072`,
-  `train_on_responses_only`
-- Kaggle-safe training: batch 1 × grad-accum 8, `adamw_8bit`, LR `1.5e-4`
-  cosine, 3 epochs, `fp16=True` / `bf16=False`, eval+save every 25 steps with
-  best-checkpoint (`eval_loss`) selection, no Drive dependency
+- QLoRA (both stages): `r=32`, `lora_alpha=64`, `use_rslora=True`, all linear
+  projections, `use_gradient_checkpointing="unsloth"`, `max_seq_length=3072`
+  (exact token-length filtering, never clipped), `train_on_responses_only`
+- 2-stage curriculum (~3,200 traces): Stage 1 broad distill from
+  `saidutta69/CyberSec-Reasoning-Premium` (~1,600 defensive CoT),
+  `Jackrong/DeepSeek-V4.1-Flash-Nemotron-Competitive-Coding-Distill` (~600
+  coding traces), and `colin/PrimeVul` (200 CVE-vulnerable + 200 benign
+  C/C++) — 1 epoch, LR `1.5e-4`; Stage 2 continues on the Stage-1 adapter
+  with 553 custom Nemotron-3.5 Wheel-Turn traces + 62 generated clean-code
+  hard negatives — 2 epochs, LR `5e-5`, eval+save every 25 steps with
+  best-checkpoint (`eval_loss`) selection. Batch 1 × grad-accum 8,
+  `adamw_8bit`, `fp16=True` / `bf16=False`, no Drive dependency.
 
 ## License
 

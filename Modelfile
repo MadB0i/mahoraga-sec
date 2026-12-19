@@ -1,9 +1,9 @@
 # Mahoraga-4B — local Ollama packaging.
 # Published under the MadB0i namespace (adjust if you fork it), then:
 #   ollama create mahoraga-4b -f Modelfile
-# (or pull directly: ollama run hf.co/MadB0i/Mahoraga-4B-Nemotron-3.5-Distill-GGUF:Q4_K_M)
+# (or pull directly: ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M)
 
-FROM hf.co/MadB0i/Mahoraga-4B-Nemotron-3.5-Distill-GGUF:Q4_K_M
+FROM hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
 
 PARAMETER temperature 0.4
 PARAMETER top_p 0.9

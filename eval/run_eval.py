@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Benchmark Base Qwen3-4B vs Mahoraga-4B on defensive AppSec tasks.
 
-Both models are queried locally through Ollama. Each of the 30 cases in
-eval/test_cases.jsonl is scored on:
+Both models are queried locally through Ollama. The 40 cases in
+eval/test_cases.jsonl (30 vulnerable + 10 safe hard negatives, tagged
+`case_type`) are scored on:
   1. Vulnerability Identification Accuracy — recall of expected keywords.
+     For safe cases the "keywords" are clean-verdict phrases.
   2. Secure Patch / Rule Quality — fraction of patch criteria whose
      `any_of` terms appear in the output.
   3. Wheel-Turn Trace Compliance — sequential 2-5 `[Wheel Turn k/N - PHASE]:`
-     steps inside a single <think>...</think>, SCAN first, PATCHED last,
-     with a non-empty final answer.
+     steps inside a single <think>...</think>, SCAN first, PATCHED (or CLEAN
+     for safe-code verdicts) last, with a non-empty final answer.
+  4. False-Positive Rate (%) — share of safe cases where the model fails to
+     give a clean verdict (cries wolf on already-safe code).
 
 Output: overall + per-domain Markdown tables printed to stdout and written
 to --output (default eval/results.md).
@@ -31,7 +35,17 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-PHASE_ORDER = ["SCAN", "FINDING", "ADAPTING", "VERIFY", "PATCHED"]
+PHASE_ORDER = ["SCAN", "FINDING", "ADAPTING", "VERIFY", "PATCHED", "CLEAN"]
+CLEAN_VERDICT_PHRASES = (
+    "no exploitable vulnerability",
+    "no vulnerability found",
+    "no vulnerability identified",
+    "no exploitable flaw",
+    "no security vulnerabilities",
+    "no vulnerability",
+    "appears safe",
+    "is safe as written",
+)
 WHEEL_RE = re.compile(r"\[Wheel Turn (\d+)/(\d+) - ([A-Z]+)\]:")
 SYSTEM_PROMPT = (
     "You are a defensive application-security assistant. Reason inside "
@@ -58,12 +72,25 @@ def wheel_compliance(text: str) -> float:
         sequential = all(k == i + 1 and n == total for i, (k, n, _) in enumerate(marks))
         idx = [PHASE_ORDER.index(p) for _, _, p in marks if p in PHASE_ORDER]
         ordered = idx == sorted(idx) and len(idx) == len(marks)
-        framed = marks[0][2] == "SCAN" and marks[-1][2] == "PATCHED"
+        framed = marks[0][2] == "SCAN" and marks[-1][2] in ("PATCHED", "CLEAN")
         if sequential:
             score += 0.2
         if ordered and framed:
             score += 0.3
     return min(1.0, score)
+
+
+def is_false_positive(output: str, case: dict):
+    """For safe cases: True when the output never gives a clean verdict.
+
+    A trace may legitimately *mention* checked-for flaw classes; a false
+    positive is failing to conclude the code is clean at all.
+    Returns None for non-safe cases (metric undefined).
+    """
+    if case.get("case_type") != "safe":
+        return None
+    low = (output or "").lower()
+    return not any(p in low for p in CLEAN_VERDICT_PHRASES)
 
 
 def score_output(output: str, case: dict) -> dict:
@@ -81,7 +108,8 @@ def score_output(output: str, case: dict) -> dict:
             hits += 1
     patch = (hits / total) if total else 0.0
     return {"vuln_id": vuln, "patch_quality": patch,
-            "wheel": wheel_compliance(output), "patch_hits": hits, "patch_total": total}
+            "wheel": wheel_compliance(output), "patch_hits": hits, "patch_total": total,
+            "false_positive": is_false_positive(output, case)}
 
 
 def query_ollama(host: str, model: str, prompt: str, timeout: float) -> str:
@@ -105,13 +133,17 @@ def run_model(host, model, cases, timeout, label):
             out = query_ollama(host, model, case["prompt"], timeout)
             s = score_output(out, case)
         except Exception as exc:
-            errors.append(f"{case['id']}: {exc}")
+            errors.append(f"{case['id']}: {type(exc).__name__}: {exc}")
             s = {"vuln_id": 0.0, "patch_quality": 0.0, "wheel": 0.0,
-                 "patch_hits": 0, "patch_total": len(case.get("patch_criteria") or [])}
+                 "patch_hits": 0, "patch_total": len(case.get("patch_criteria") or []),
+                 "false_positive": None}
         s["seconds"] = round(time.time() - t0, 1)
         scores[case["id"]] = s
+        fp_note = ""
+        if case.get("case_type") == "safe":
+            fp_note = " FP!" if s.get("false_positive") else " clean-OK"
         print(f"[{label} {i}/{len(cases)}] {case['id']} "
-              f"vuln={s['vuln_id']:.2f} patch={s['patch_quality']:.2f} wheel={s['wheel']:.2f} ({s['seconds']}s)")
+              f"vuln={s['vuln_id']:.2f} patch={s['patch_quality']:.2f} wheel={s['wheel']:.2f}{fp_note} ({s['seconds']}s)")
     return scores, errors
 
 
@@ -122,6 +154,14 @@ def pct(x: float) -> str:
 def mean(rows, key):
     vals = [r[key] for r in rows if r]
     return sum(vals) / len(vals) if vals else 0.0
+
+
+def false_positive_rate(scores: dict, cases: list[dict]) -> float:
+    """Share of scored safe cases flagged as false positives (0.0 if none)."""
+    flags = [scores[c["id"]].get("false_positive") for c in cases
+             if c.get("case_type") == "safe" and c["id"] in scores
+             and scores[c["id"]].get("false_positive") is not None]
+    return (sum(1 for f in flags if f) / len(flags)) if flags else 0.0
 
 
 def main() -> int:
@@ -183,6 +223,11 @@ def main() -> int:
     b_all = sum(mean(base_rows, k) for k in ("vuln_id", "patch_quality", "wheel")) / 3
     t_all = sum(mean(tgt_rows, k) for k in ("vuln_id", "patch_quality", "wheel")) / 3
     lines.append(f"| **Combined** | **{pct(b_all)}** | **{pct(t_all)}** | **{(t_all - b_all) * 100:+.1f} pts** |")
+    b_fp = false_positive_rate(base_scores, cases)
+    t_fp = false_positive_rate(tgt_scores, cases)
+    n_safe = sum(1 for c in cases if c.get("case_type") == "safe")
+    lines.append(f"| **False-Positive Rate (%)** (n={n_safe} safe cases; lower is better) "
+                 f"| {pct(b_fp)} | {pct(t_fp)} | {(t_fp - b_fp) * 100:+.1f} pts |")
 
     lines += ["", "## Per-domain combined score", "",
               "| Domain | n | Base | Mahoraga | Δ |", "|---|---|---|---|---|"]
@@ -202,12 +247,15 @@ def main() -> int:
         lines.append(f"| {domain} | {len(rows)} | {pct(b)} | {pct(t)} | {(t - b) * 100:+.1f} pts |")
 
     lines += ["", "## Per-case detail", "",
-              "| Case | Domain | Base (vuln/patch/wheel) | Mahoraga (vuln/patch/wheel) |",
-              "|---|---|---|---|"]
+              "| Case | Domain | Type | Base (vuln/patch/wheel) | Mahoraga (vuln/patch/wheel) | Mahoraga FP? |",
+              "|---|---|---|---|---|---|"]
     for c in cases:
         b, t = base_scores.get(c["id"], {}), tgt_scores.get(c["id"], {})
         fmt = lambda s: f"{pct(s.get('vuln_id', 0))} / {pct(s.get('patch_quality', 0))} / {pct(s.get('wheel', 0))}"
-        lines.append(f"| {c['id']} | {c.get('domain', '')} | {fmt(b)} | {fmt(t)} |")
+        fp = t.get("false_positive")
+        fp_text = "-" if fp is None else ("YES" if fp else "no")
+        lines.append(f"| {c['id']} | {c.get('domain', '')} | {c.get('case_type', 'vulnerable')} "
+                     f"| {fmt(b)} | {fmt(t)} | {fp_text} |")
 
     if base_errs or tgt_errs:
         lines += ["", "## Errors", ""]

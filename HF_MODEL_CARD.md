@@ -20,12 +20,13 @@ tags:
 
 ![Mahoraga-4B — Adaptive AppSec](https://raw.githubusercontent.com/MadB0i/mahoraga-sec/main/assets/mahoraga_banner.gif)
 
-# Mahoraga-4B-Nemotron-3.5-Distill-GGUF
+# Mahoraga-4B-Sec-Distill-GGUF
 
 A local, offline **defensive** application-security, code-auditing, and blue-team
-engineering model. Mahoraga-4B is distilled from
-**NVIDIA Nemotron-3.5-Lightning-30B-A3B** (`nvidia/nemotron-3.5-lightning-30b-a3b`,
-via NVIDIA NIM) onto **Qwen/Qwen3-4B** and fine-tuned with QLoRA on a free
+engineering model. Mahoraga-4B is fine-tuned onto **Qwen/Qwen3-4B** with a
+2-stage QLoRA curriculum (~3,200 traces: broad Stage-1 security/coding/CVE
+distill, then Stage-2 Mahoraga Wheel-Turn specialization on 553 custom
+**NVIDIA Nemotron-3.5-Lightning-30B-A3B** traces via NVIDIA NIM) on a free
 Kaggle GPU (T4 x2 / P100), single-device. Distributed as GGUF quantizations
 for Ollama and llama.cpp.
 
@@ -37,7 +38,7 @@ for Ollama and llama.cpp.
 ## Quickstart (Ollama)
 
 ```bash
-ollama run hf.co/MadB0i/Mahoraga-4B-Nemotron-3.5-Distill-GGUF:Q4_K_M
+ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
 ```
 
 Published under the `MadB0i` namespace; if you fork this model, replace `MadB0i`
@@ -84,36 +85,73 @@ Root cause: …  Impact: …
 [patched code]
 ```
 
-## Training
+## Training — 2-stage curriculum (~3,200 traces)
 
 - **Base:** `Qwen/Qwen3-4B` (loaded as `unsloth/Qwen3-4B-unsloth-bnb-4bit`)
-- **Teacher:** NVIDIA Nemotron-3.5-Lightning-30B-A3B via NVIDIA NIM
-  (`integrate.api.nvidia.com/v1`, thinking disabled for fast direct traces)
-- **Method:** QLoRA SFT (`r=32`, `lora_alpha=64`, `use_rslora=True`, all linear
-  projections, `use_gradient_checkpointing="unsloth"`, `max_seq_length=3072`,
-  responses-only loss via Unsloth `train_on_responses_only`)
-- **Schedule:** 3 epochs, LR `1.5e-4` cosine, warmup `0.08`, weight decay
-  `0.01`, batch 1 × grad-accum 8, `fp16=True` / `bf16=False`, `adamw_8bit`;
-  validation every 25 steps with best-checkpoint (`eval_loss`) selection
-- **Data:** 582 strictly audited defensive AppSec ChatML samples (553 train /
-  29 val) generated from 35 seed scenarios across 7 domains plus general
-  fluency samples: 566 Nemotron-3.5 traces and 16 legacy DeepSeek-V4.1 traces
-  that passed the identical audit (genuine-trace, boilerplate, dedup, and
-  length checks). Dataset repo: `MadB0i/Mahoraga-Sec-Nemotron-3.5-Traces`.
-- **Hardware:** Kaggle free GPU T4 x2 (single device pinned) / P100, ~30 GB RAM,
-  no external drive dependency.
+- **Method (both stages):** QLoRA SFT (`r=32`, `lora_alpha=64`, `use_rslora=True`,
+  all linear projections, `use_gradient_checkpointing="unsloth"`,
+  `max_seq_length=3072`, responses-only loss via Unsloth
+  `train_on_responses_only`, batch 1 × grad-accum 8, `fp16=True` /
+  `bf16=False`, `adamw_8bit`, cosine LR, warmup `0.08`, weight decay `0.01`).
+  Every trace is exact-tokenizer length-filtered (≤3072; coding ≤2800) —
+  rejects are dropped and counted, never silently clipped.
+
+### Stage 1 — broad security, coding reasoning & hard negatives (~2,600 samples, 1 epoch, LR `1.5e-4`)
+
+Loaded deterministically from Hugging Face inside Kaggle with schema-inspection
+fallbacks (column renames / list-vs-JSON messages never crash the run):
+
+- **`saidutta69/CyberSec-Reasoning-Premium`** (~1,600): defensive/analytical
+  English CoT traces (triage, detection, AppSec, architecture). Offensive
+  how-to-exploit prompts are filtered out; reasoning is kept intact in ChatML.
+- **`Jackrong/DeepSeek-V4.1-Flash-Nemotron-Competitive-Coding-Distill`** (~600):
+  concise competitive-coding reasoning traces that strengthen code-flow
+  reasoning and prevent catastrophic forgetting of coding ability.
+- **`colin/PrimeVul`** (400): 200 real-world C/C++ functions with known CVEs
+  (with CWE/CVE context) + 200 benign non-vulnerable functions taught as
+  "no exploitable vulnerability identified" hard negatives, so the model
+  learns not to hallucinate bugs on safe code.
+
+Stage-1 adapter: `/kaggle/working/mahoraga-stage1-lora`.
+
+### Stage 2 — Mahoraga Wheel-Turn specialization (615 samples, 2 epochs, LR `5e-5`)
+
+Continues directly on the Stage-1 LoRA:
+
+- **553 custom Wheel-Turn traces** (train split; 582 audited total incl. 29 val):
+  defensive AppSec ChatML generated from 35 seed scenarios across 7 domains
+  plus general fluency samples — 566 Nemotron-3.5 traces
+  (`nvidia/nemotron-3.5-lightning-30b-a3b` via NVIDIA NIM, thinking disabled)
+  and 16 legacy DeepSeek-V4.1 traces that passed the identical strict audit.
+  Dataset repo: `MadB0i/Mahoraga-Sec-Nemotron-3.5-Traces`.
+- **62 generated clean-code hard negatives**: benign snippets (parameterized
+  queries, allowlists, safe parsing, non-root Docker, constant-time compares)
+  with `SCAN -> VERIFY -> CLEAN` Wheel-Turn verdicts, so Wheel-Turn mode also
+  handles safe files accurately.
+
+Validation on `val.jsonl` every 25 steps with best-checkpoint (`eval_loss`)
+selection; a 5-prompt sanity check (4 vulnerable + 1 safe) gates GGUF export.
+Final adapter: `/kaggle/working/mahoraga-final-lora`.
+
+- **Hardware:** Kaggle free GPU T4 x2 (single device pinned, `CUDA_VISIBLE_DEVICES=0`)
+  / P100, ~30 GB RAM, 12 h session, no external drive dependency.
+- **Attribution:** Stage-1 external datasets remain under their own licenses
+  (see each dataset card); Stage-2 custom traces are Apache-2.0 with this repo.
+  Teacher-model output terms apply to retraining as noted below.
 
 ## Benchmarks
 
-Placeholder — to be filled from `eval/run_eval.py` (30 defensive AppSec cases:
-vulnerability-identification accuracy, secure-patch/rule quality, and
-Wheel-Turn trace compliance for Base `Qwen3-4B` vs. Mahoraga-4B).
+Placeholder — to be filled from `eval/run_eval.py` (40 cases: 30 vulnerable +
+10 safe hard negatives; vulnerability-identification accuracy,
+secure-patch/rule quality, Wheel-Turn trace compliance, and False-Positive
+Rate on safe code for Base `Qwen3-4B` vs. Mahoraga-4B).
 
 | Metric | Base Qwen3-4B | Mahoraga-4B |
 |---|---|---|
 | Vulnerability Identification Accuracy | TBD | TBD |
 | Secure Patch / Rule Quality | TBD | TBD |
 | Wheel-Turn Trace Compliance | TBD | TBD |
+| False-Positive Rate (%) | TBD | TBD |
 
 ## Limitations & intended use
 
