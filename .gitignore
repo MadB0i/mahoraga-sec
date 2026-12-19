@@ -19,3 +19,6 @@ data/val.jsonl
 
 # Local Kaggle upload staging copy (drag-and-drop upload, never commit data)
 kaggle_upload/
+
+# Headless-rendered promo clips (regenerable via scripts/auto_record_clips.py)
+clips/
