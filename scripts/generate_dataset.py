@@ -17,6 +17,8 @@ Usage:
     python scripts/generate_dataset.py --count 1200 --concurrency 4
     python scripts/generate_dataset.py --count 50 --overwrite
 Env: TEACHER_API_KEY, TEACHER_BASE_URL, TEACHER_MODEL (see .env.example).
+NVIDIA NIM only: TEACHER_ENABLE_THINKING (default false),
+TEACHER_REASONING_BUDGET (default 1024, used only when thinking is enabled).
 """
 from __future__ import annotations
 
@@ -74,7 +76,12 @@ TEACHER_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
     "(not literal <think> tags), followed immediately by the clean final "
     "report and patched code/rules. Each step must name exact "
     "identifiers/sinks from this input and the precise resolving mechanism; "
-    "generic, templated, or placeholder steps will be rejected and regenerated."
+    "generic, templated, or placeholder steps will be rejected and regenerated. "
+    "Keep the whole trace compact: prefer 3 steps (SCAN -> FINDING -> "
+    "PATCHED), each 1-2 short sentences (~40-60 tokens), roughly 120-250 "
+    "tokens in total. Do not write "
+    "angle-bracket placeholder tokens (e.g. <value>) inside trace steps; "
+    "name the concrete identifier from this input instead."
 )
 
 GENERAL_PROMPTS = [
@@ -140,7 +147,7 @@ def load_config() -> dict:
                 "TEACHER_BASE_URL", data.get("teacher_base_url", data["teacher_base_url"])
             )
         except Exception as exc:  # keep defaults if yaml missing/broken
-            print(f"[warn] config.yaml not loaded ({exc}); using defaults", file=sys.stderr)
+            print(f"[warn] config.yaml not loaded ({type(exc).__name__}: {exc}); using defaults", file=sys.stderr)
     return data
 
 
@@ -317,22 +324,89 @@ def normalize_assistant(content: str | None) -> str:
     return text
 
 
+def _is_nvidia_nim(url: str) -> bool:
+    return "nvidia.com" in url
+
+
+def _thinking_enabled() -> bool:
+    """NVIDIA NIM thinking is off by default (fast direct <wheel_trace> replies)."""
+    return os.environ.get("TEACHER_ENABLE_THINKING", "false").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def _reasoning_budget() -> int:
+    try:
+        return int(os.environ.get("TEACHER_REASONING_BUDGET", "1024"))
+    except (TypeError, ValueError):
+        return 1024
+
+
+def _effective_max_tokens(url: str, max_tokens: int) -> int:
+    # With thinking off, NIM emits the trace + answer directly; cap the
+    # budget so a sample finishes in ~10-25s instead of timing out.
+    if _is_nvidia_nim(url) and not _thinking_enabled():
+        return min(max_tokens, 4096)
+    return max_tokens
+
+
+_TEACHER_TIMEOUT = httpx.Timeout(connect=30.0, read=180.0, write=30.0, pool=30.0)
+
+
 async def call_teacher(client: httpx.AsyncClient, url: str, model: str,
                        messages: list[dict], temperature: float,
                        max_tokens: int) -> str:
     payload = {
         "model": model, "messages": messages,
-        "temperature": temperature, "max_tokens": max_tokens,
+        "temperature": temperature,
+        "max_tokens": _effective_max_tokens(url, max_tokens),
+        "stream": True,
     }
-    if "openrouter.ai" in url:
+    if _is_nvidia_nim(url):
+        # NIM: no OpenRouter `reasoning` field/headers. Disable hidden
+        # thinking by default so the model emits <wheel_trace> + the final
+        # answer directly; opt in via TEACHER_ENABLE_THINKING=true.
+        if _thinking_enabled():
+            payload["chat_template_kwargs"] = {"enable_thinking": True}
+            payload["reasoning_budget"] = _reasoning_budget()
+        else:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+    elif "openrouter.ai" in url:
         # Reasoning teachers otherwise burn the whole token budget internally.
         payload["reasoning"] = {"effort": "low"}
-    resp = await client.post(url, json=payload, timeout=300)
-    resp.raise_for_status()
-    message = resp.json()["choices"][0]["message"]
-    # NOTE: message["reasoning"] (internal scratch CoT) is deliberately not
-    # distilled; only the visible answer is normalised into the contract.
-    return normalize_assistant(message.get("content") or "")
+    # Streamed SSE: chunks keep arriving, so long generations never hit a
+    # premature ReadTimeout (client timeout is also 180s read / 30s connect).
+    # NOTE: delta reasoning/scratch CoT is deliberately not distilled; only
+    # the visible answer text is normalised into the contract.
+    async with client.stream(
+        "POST", url, json=payload, timeout=_TEACHER_TIMEOUT
+    ) as resp:
+        if resp.status_code >= 400:
+            await resp.aread()
+            resp.raise_for_status()
+        if "text/event-stream" not in resp.headers.get("content-type", ""):
+            await resp.aread()
+            message = resp.json()["choices"][0]["message"]
+            return normalize_assistant(message.get("content") or "")
+        parts: list[str] = []
+        async for line in resp.aiter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            content = delta.get("content")
+            if content:
+                parts.append(content)
+        return normalize_assistant("".join(parts))
 
 
 def _rate_limit_wait(exc: httpx.HTTPStatusError, attempt: int) -> float:
@@ -356,22 +430,34 @@ async def generate_one(client, url, model, prompt, system, temperature,
             try:
                 text = await call_teacher(client, url, model, msgs, temperature, max_tokens)
             except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code if exc.response is not None else "?"
+                body = ""
+                if exc.response is not None:
+                    try:
+                        body = (exc.response.text or "").strip()[:300]
+                    except Exception:
+                        body = ""
                 if exc.response is not None and exc.response.status_code == 429 \
                         and rate_limit_hits < 8:
                     rate_limit_hits += 1
                     wait = _rate_limit_wait(exc, rate_limit_hits)
-                    last_err = f"HTTP 429 rate limited; waiting {wait:.0f}s"
+                    last_err = f"{type(exc).__name__}: HTTP 429 rate limited; waiting {wait:.0f}s"
                     print(f"[429] rate limited, waiting {wait:.0f}s (retry {rate_limit_hits}/8)")
                     await asyncio.sleep(wait)
                     continue
-                last_err = f"HTTP {exc.response.status_code if exc.response is not None else '?'}"
+                last_err = f"{type(exc).__name__}: HTTP {status}: {exc}"
+                if body:
+                    last_err += f" - {body}"
                 text = ""
             except Exception as exc:  # network, malformed JSON, etc.
-                last_err = str(exc)
+                # str(exc) is blank for e.g. httpx.ReadTimeout; always name the class.
+                last_err = f"{type(exc).__name__}: {exc}"
                 text = ""
             problems = validate_assistant(text, user_prompt=prompt) if text else [last_err or "empty response"]
             if not problems:
                 return text.strip()
+            # Record the rejection reason so skip logs are never blank.
+            last_err = "; ".join(problems)
             attempt += 1
             if attempt >= max_retries:
                 break
@@ -389,7 +475,10 @@ async def generate_one(client, url, model, prompt, system, temperature,
                       "Every step must cite exact identifiers, the specific sink "
                       "or bypass edge case, why a naive fix fails, and the exact "
                       "resolving mechanism from this input — no generic or "
-                      "placeholder steps. Keep the trace to ~120-300 tokens. "
+                      "placeholder steps. Keep the trace to ~120-300 tokens "
+                      "total: shorten each step to 1-2 short sentences, and "
+                      "replace any <...> placeholder token inside the steps "
+                      "with the concrete identifier from this input. "
                       "Stay strictly defensive."},
             ]
         raise RuntimeError(f"teacher failed after {max_retries} attempts: {last_err}")
@@ -464,26 +553,29 @@ async def main_async(args) -> int:
 
     tasks = build_tasks(seeds, args.count, args.general_fraction)
     todo = [t for t in tasks if t["source_id"] not in done]
-    print(f"seeds={len(seeds)} tasks={len(tasks)} resume_skip={len(done & {t['source_id'] for t in tasks})} todo={len(todo)} model={model} url={url}")
+    is_nvidia = _is_nvidia_nim(base_url)
+    provider = "nvidia-nim" if is_nvidia else ("openrouter" if "openrouter.ai" in base_url else "custom")
+    print(f"seeds={len(seeds)} tasks={len(tasks)} resume_skip={len(done & {t['source_id'] for t in tasks})} todo={len(todo)} model={model} url={url} provider={provider} enable_thinking={_thinking_enabled() if is_nvidia else 'n/a'}")
     if not todo:
         print("Nothing to do (all checkpointed). Use --overwrite to restart.")
         return 0
 
     semaphore = asyncio.Semaphore(args.concurrency)
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    if "openrouter.ai" in base_url:
+    # OpenRouter attribution headers are sent only to OpenRouter (never NIM).
+    if "openrouter.ai" in base_url and not is_nvidia:
         # Optional OpenRouter attribution headers (sent only to OpenRouter).
         headers["HTTP-Referer"] = os.environ.get(
             "OPENROUTER_HTTP_REFERER", "https://github.com/MadB0i/mahoraga-sec"
         )
         headers["X-Title"] = "mahoraga-sec"
     temperature = float(ds_cfg.get("temperature", 0.8))
-    max_tokens = int(ds_cfg.get("max_tokens", 8192))
+    max_tokens = _effective_max_tokens(base_url, int(ds_cfg.get("max_tokens", 8192)))
     max_retries = int(ds_cfg.get("max_retries", 4))
     started = time.time()
     written = 0
 
-    async with httpx.AsyncClient(headers=headers) as client:
+    async with httpx.AsyncClient(headers=headers, timeout=_TEACHER_TIMEOUT) as client:
         async def worker(task):
             nonlocal written
             try:
@@ -491,7 +583,7 @@ async def main_async(args) -> int:
                     client, url, model, task["prompt"], TEACHER_SYSTEM_PROMPT,
                     temperature, max_tokens, max_retries, semaphore)
             except Exception as exc:
-                print(f"[skip] {task['source_id']}: {exc}", file=sys.stderr)
+                print(f"[skip] {task['source_id']}: {type(exc).__name__}: {exc}", file=sys.stderr)
                 return
             record = {
                 "messages": [
