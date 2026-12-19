@@ -16,3 +16,6 @@ outputs/
 data/raw_dataset.jsonl
 data/train.jsonl
 data/val.jsonl
+
+# Local Kaggle upload staging copy (drag-and-drop upload, never commit data)
+kaggle_upload/

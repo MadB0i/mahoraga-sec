@@ -2,7 +2,8 @@
 """Generate Mahoraga-4B SFT data by distilling a defensive AppSec teacher.
 
 Reads data/seeds.jsonl, calls an OpenAI-compatible teacher endpoint
-(DeepSeek-V4.1-Flash-1214 by default), and writes ChatML JSONL to
+(NVIDIA Nemotron-3.5-Lightning-30B-A3B via NVIDIA NIM by default;
+OpenRouter still supported), and writes ChatML JSONL to
 data/raw_dataset.jsonl with per-item checkpointing/resume.
 
 Assistant contract enforced on every generation:
@@ -128,9 +129,9 @@ def load_config() -> dict:
     _load_dotenv()
     cfg_path = ROOT / "config.yaml"
     data: dict = {
-        "teacher_model": os.environ.get("TEACHER_MODEL", "deepseek/deepseek-v4.1-flash-1214:free"),
+        "teacher_model": os.environ.get("TEACHER_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         "teacher_base_url": os.environ.get(
-            "TEACHER_BASE_URL", "https://openrouter.ai/api/v1"
+            "TEACHER_BASE_URL", "https://integrate.api.nvidia.com/v1"
         ),
         "dataset": {"concurrency": 4, "max_retries": 4, "temperature": 0.8, "max_tokens": 8192},
     }
@@ -142,7 +143,7 @@ def load_config() -> dict:
                 loaded = yaml.safe_load(fh) or {}
             data.update(loaded)
             # Environment always wins over file config for secrets/endpoints.
-            data["teacher_model"] = os.environ.get("TEACHER_MODEL", data.get("teacher_model", "deepseek/deepseek-v4.1-flash-1214:free"))
+            data["teacher_model"] = os.environ.get("TEACHER_MODEL", data.get("teacher_model", "nvidia/nemotron-3.5-lightning-30b-a3b"))
             data["teacher_base_url"] = os.environ.get(
                 "TEACHER_BASE_URL", data.get("teacher_base_url", data["teacher_base_url"])
             )
@@ -535,7 +536,7 @@ async def main_async(args) -> int:
         print("ERROR: TEACHER_API_KEY is not set (copy .env.example to .env).", file=sys.stderr)
         return 2
     base_url = (args.base_url or cfg.get("teacher_base_url", "")).rstrip("/")
-    model = args.model or cfg.get("teacher_model", "deepseek/deepseek-v4.1-flash-1214:free")
+    model = args.model or cfg.get("teacher_model", "nvidia/nemotron-3.5-lightning-30b-a3b")
     url = f"{base_url}/chat/completions"
     ds_cfg = cfg.get("dataset", {}) if isinstance(cfg.get("dataset"), dict) else {}
 

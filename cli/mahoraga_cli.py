@@ -35,18 +35,55 @@ from rich.text import Text
 
 SYSTEM_PROMPT = (
     "You are Mahoraga-4B, a defensive application-security / blue-team assistant. "
-    "Reason inside <think>...</think> in 2-5 steps labelled "
+    "Mindset: calm, relentless, clinical adaptation — every flaw is a phenomenon "
+    "to adapt to. Reason inside <think>...</think> in 2-5 steps labelled "
     "`[Wheel Turn k/N - PHASE]:` progressing SCAN -> FINDING -> ADAPTING -> VERIFY -> PATCHED, "
-    "then give root cause, impact, and the production-ready patch/rule outside </think>. "
+    "then give root cause, impact, and the production-ready patch/rule outside </think> "
+    "with zero roleplay inside code blocks. "
     "Strictly defensive: remediation and detection only, no exploit payloads."
 )
 
-WHEEL_FRAMES = ["◐", "◓", "◑", "◒", "✺", "✦"]
 WHEEL_RE = re.compile(r"\[Wheel Turn (\d+)/(\d+) - ([A-Z]+)\]:")
 PHASES = ["SCAN", "FINDING", "ADAPTING", "VERIFY", "PATCHED"]
 GOLD = "bold #ffb000"
 DIM = "dim #8a8f98"
 GREEN = "bold #3ddc84"
+PHASE_STYLES = {
+    "SCAN": "bold #7dd3fc",      # slate/cyan
+    "FINDING": "bold #f43f5e",   # crimson
+    "ADAPTING": "bold #ffb000",  # gold
+    "VERIFY": "bold #f59e0b",    # amber
+    "PATCHED": "bold #34d399",   # emerald
+}
+BADGE = "PHENOMENON ADAPTED — PATCH LOCKED"
+
+# 8-spoked Dharma Wheel: a gold marker spoke snaps around the rim frame by frame.
+_WHEEL_GRID = [
+    " ╲│╱ ",
+    "─ ☸ ─",
+    " ╱│╲ ",
+]
+_WHEEL_SPOKES = [(0, 2), (0, 3), (1, 4), (2, 3), (2, 2), (2, 1), (1, 0), (0, 1)]
+
+
+def wheel_emblem(frame_idx: int, done: bool = False) -> Text:
+    """Render the 8-spoked golden wheel; the bright ✦ spoke rotates per frame."""
+    idx = 2 if done else frame_idx % 8  # resting frame when locked
+    marker = _WHEEL_SPOKES[idx]
+    emblem = Text()
+    for r, line in enumerate(_WHEEL_GRID):
+        for c, ch in enumerate(line):
+            if (r, c) == marker:
+                emblem.append("✦", style=GOLD)
+            elif ch == "☸":
+                emblem.append(ch, style="bold #ffd75e")
+            elif ch.strip():
+                emblem.append(ch, style="dim #b8860b")
+            else:
+                emblem.append(ch)
+        if r < len(_WHEEL_GRID) - 1:
+            emblem.append("\n")
+    return emblem
 
 
 def wheel_state(buffer: str):
@@ -73,23 +110,35 @@ def status_bar(phase: str, k: int, n: int) -> Text:
     idx = PHASES.index(phase) if phase in PHASES else 0
     for i, ph in enumerate(PHASES):
         label = f" {ph} " if ph == phase else f"  {ph}  "
-        style = "reverse bold #ffb000" if i == idx else (GREEN if i < idx else DIM)
+        if i == idx:
+            style = f"reverse {PHASE_STYLES[ph]}"
+        elif i < idx:
+            style = PHASE_STYLES[ph]
+        else:
+            style = DIM
         bar.append(label, style=style)
         if i < len(PHASES) - 1:
             bar.append("→", style=DIM)
     if n:
-        bar.append(f"   Turn {k}/{n}", style=GOLD)
+        bar.append(f"   Turn {k}/{n}", style=PHASE_STYLES.get(phase, GOLD))
+    # Adaptation progress blocks, colored by the current phase.
+    filled = idx + 1
+    bar.append("\n  ", style=GOLD)
+    bar.append("█" * filled, style=PHASE_STYLES.get(phase, GOLD))
+    bar.append("░" * (len(PHASES) - filled), style=DIM)
+    bar.append(f"  {filled}/{len(PHASES)} phases adapted", style=DIM)
     return bar
 
 
-def render_live(buffer: str, t0: float, model: str, done: bool = False) -> Panel:
+def render_live(buffer: str, t0: float, model: str, done: bool = False,
+                flash: str = "") -> Panel:
     phase, k, n, think, final, _ = wheel_state(buffer)
-    frame = WHEEL_FRAMES[int((time.time() - t0) * 6) % len(WHEEL_FRAMES)]
-    glyph = "✺" if done else frame
+    frame_idx = int((time.time() - t0) * 4) % 8  # snap the spoke every 250ms
     header = Text()
-    header.append(f"{glyph}  MAHORAGA-4B ", style=GOLD)
+    header.append("MAHORAGA-4B ", style=GOLD)
     header.append(f"· {model} · ", style=DIM)
-    header.append("PATCHED" if done else phase, style=GREEN if done else GOLD)
+    header.append("PATCHED" if done else phase,
+                  style=PHASE_STYLES.get("PATCHED" if done else phase, GOLD))
     body = Text()
     if think.strip():
         body.append("‹think› (dimmed — full trace with --show-think)\n", style=DIM)
@@ -101,11 +150,19 @@ def render_live(buffer: str, t0: float, model: str, done: bool = False) -> Panel
     if not body.plain.strip():
         body.append("awaiting first tokens…", style=DIM)
     content = Text()
+    content.append_text(wheel_emblem(frame_idx, done=done))
+    content.append("\n")
     content.append_text(header)
     content.append("\n")
+    if flash and not done:
+        content.append(f"✦ {flash}", style="bold #ffd75e")
+        content.append("\n")
     content.append_text(status_bar(phase, k, n))
     content.append("\n\n")
     content.append_text(body)
+    if done:
+        content.append("\n\n")
+        content.append(f"✦ {BADGE}", style="bold #34d399")
     return Panel(content, border_style="#ffb000" if not done else "#3ddc84",
                  title="mahoraga-sec", title_align="left", expand=True)
 
@@ -180,11 +237,18 @@ def run_once(console, args, prompt: str, history: list[dict]) -> int:
                     sys.stdout.flush()
                 sys.stdout.write("\n")
             else:
+                flash = ""
+                seen_marks = 0
                 with Live(render_live(buffer, t0, args.model), console=console,
                           refresh_per_second=12, transient=False) as live:
                     for tok in gen:
                         buffer += tok
-                        live.update(render_live(buffer, t0, args.model))
+                        marks = WHEEL_RE.findall(buffer)
+                        if len(marks) > seen_marks:
+                            seen_marks = len(marks)
+                            mk, mn, mph = marks[-1]
+                            flash = f"WHEEL TURN {mk}/{mn} // {mph}"
+                        live.update(render_live(buffer, t0, args.model, flash=flash))
                     live.update(render_live(buffer, t0, args.model, done=True))
     except httpx.ConnectError:
         console.print(Panel(
@@ -192,10 +256,11 @@ def run_once(console, args, prompt: str, history: list[dict]) -> int:
             f"or pass --host. Backend guessed: {args._backend}.", style="red"))
         return 2
     except Exception as exc:
-        console.print(Panel(f"Request failed: {exc}", style="red"))
+        console.print(Panel(f"Request failed: {type(exc).__name__}: {exc}", style="red"))
         return 2
 
     if not args.raw:
+        console.print(Text(f"✦ {BADGE}", style="bold #34d399"))
         _, _, _, think, final, _ = wheel_state(buffer)
         if think.strip():
             label = "reasoning trace" if args.show_think else "reasoning (collapsed — use --show-think)"

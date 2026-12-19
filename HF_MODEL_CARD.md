@@ -6,23 +6,28 @@ language:
   - en
 library_name: transformers
 tags:
-  - deepseek-v4.1-flash-1214
+  - nemotron-3.5
   - distill
+  - qwen3-4b
   - appsec
   - cybersecurity
   - code-audit
   - gguf
   - ollama
   - anime
+  - mahoraga
 ---
 
-# Mahoraga-4B-DeepSeek-V4.1-Flash-1214-Distill-GGUF
+![Mahoraga-4B — Adaptive AppSec](https://raw.githubusercontent.com/MadB0i/mahoraga-sec/main/assets/mahoraga_banner.gif)
+
+# Mahoraga-4B-Nemotron-3.5-Distill-GGUF
 
 A local, offline **defensive** application-security, code-auditing, and blue-team
-engineering model. Mahoraga-4B is distilled from **DeepSeek-V4.1-Flash-1214** onto
-**Qwen/Qwen3-4B** and fine-tuned with QLoRA on a free Google Colab NVIDIA T4
-(15 GB VRAM). It is also distributed as GGUF quantizations for Ollama and
-llama.cpp.
+engineering model. Mahoraga-4B is distilled from
+**NVIDIA Nemotron-3.5-Lightning-30B-A3B** (`nvidia/nemotron-3.5-lightning-30b-a3b`,
+via NVIDIA NIM) onto **Qwen/Qwen3-4B** and fine-tuned with QLoRA on a free
+Kaggle GPU (T4 x2 / P100), single-device. Distributed as GGUF quantizations
+for Ollama and llama.cpp.
 
 > **Scope:** strictly defensive, authorized application security — vulnerability
 > auditing, secure patching (OWASP Top 10 / CWE), infra & CI/CD hardening,
@@ -32,7 +37,7 @@ llama.cpp.
 ## Quickstart (Ollama)
 
 ```bash
-ollama run hf.co/MadB0i/Mahoraga-4B-DeepSeek-V4.1-Flash-1214-Distill-GGUF:Q4_K_M
+ollama run hf.co/MadB0i/Mahoraga-4B-Nemotron-3.5-Distill-GGUF:Q4_K_M
 ```
 
 Published under the `MadB0i` namespace; if you fork this model, replace `MadB0i`
@@ -50,7 +55,6 @@ ollama run mahoraga-4b
 |---|---|---|---|
 | Q4_K_M | `mahoraga-4b-q4_k_m.gguf` | ~2.5 GB | Default; best size/quality trade-off |
 | Q5_K_M | `mahoraga-4b-q5_k_m.gguf` | ~2.9 GB | Slightly cleaner code output |
-| Q6_K | `mahoraga-4b-q6_k.gguf` | ~3.4 GB | Near-lossless for most tasks |
 | Q8_0 | `mahoraga-4b-q8_0.gguf` | ~4.3 GB | Closest to the fine-tuned weights |
 
 ## The Mahoraga Wheel Turn
@@ -59,9 +63,12 @@ Every answer has two parts:
 
 1. **Inside `<think>...</think>`** — 2–5 adaptive reasoning steps labelled
    `[Wheel Turn k/N - PHASE]:`, progressing
-   `SCAN → FINDING → ADAPTING → VERIFY → PATCHED`.
+   `SCAN → FINDING → ADAPTING → VERIFY → PATCHED`. The mindset is calm,
+   relentless, clinical adaptation: every flaw is a phenomenon to adapt to.
 2. **Outside `</think>`** — concise root cause, impact, then the
    production-ready patched code, hardened config, or detection rule.
+   Final reports and code stay 100% clean and technical — no roleplay
+   inside code blocks.
 
 Example shape:
 
@@ -80,17 +87,21 @@ Root cause: …  Impact: …
 ## Training
 
 - **Base:** `Qwen/Qwen3-4B` (loaded as `unsloth/Qwen3-4B-unsloth-bnb-4bit`)
-- **Teacher:** DeepSeek-V4.1-Flash-1214 (OpenAI-compatible API alias `deepseek-flash`)
-- **Method:** QLoRA SFT (`r=32`, `lora_alpha=64`, all linear projections,
-  `max_seq_length=3072`, responses-only loss via Unsloth `train_on_responses_only`)
-- **Data:** defensive AppSec ChatML generated from 35 seed scenarios across 7
-  domains (code auditing/patching, infra & CI/CD hardening, log triage,
-  detection engineering, defensive AI guardrails, supply-chain hygiene,
-  iterative patch adaptation), plus ~15% general code-review/Linux samples and
-  format validation before training. See the GitHub training repo for the
-  dataset pipeline and splits.
-- **Hardware:** single free Colab T4 (15 GB), `fp16=True`, `bf16=False`,
-  8-bit AdamW, cosine LR `2e-4`, checkpointing to Google Drive.
+- **Teacher:** NVIDIA Nemotron-3.5-Lightning-30B-A3B via NVIDIA NIM
+  (`integrate.api.nvidia.com/v1`, thinking disabled for fast direct traces)
+- **Method:** QLoRA SFT (`r=32`, `lora_alpha=64`, `use_rslora=True`, all linear
+  projections, `use_gradient_checkpointing="unsloth"`, `max_seq_length=3072`,
+  responses-only loss via Unsloth `train_on_responses_only`)
+- **Schedule:** 3 epochs, LR `1.5e-4` cosine, warmup `0.08`, weight decay
+  `0.01`, batch 1 × grad-accum 8, `fp16=True` / `bf16=False`, `adamw_8bit`;
+  validation every 25 steps with best-checkpoint (`eval_loss`) selection
+- **Data:** 582 strictly audited defensive AppSec ChatML samples (553 train /
+  29 val) generated from 35 seed scenarios across 7 domains plus general
+  fluency samples: 566 Nemotron-3.5 traces and 16 legacy DeepSeek-V4.1 traces
+  that passed the identical audit (genuine-trace, boilerplate, dedup, and
+  length checks). Dataset repo: `MadB0i/Mahoraga-Sec-Nemotron-3.5-Traces`.
+- **Hardware:** Kaggle free GPU T4 x2 (single device pinned) / P100, ~30 GB RAM,
+  no external drive dependency.
 
 ## Benchmarks
 
