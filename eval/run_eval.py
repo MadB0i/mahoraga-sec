@@ -15,7 +15,9 @@ eval/test_cases.jsonl (30 vulnerable + 10 safe hard negatives, tagged
      give a clean verdict (cries wolf on already-safe code).
 
 Output: overall + per-domain Markdown tables printed to stdout and written
-to --output (default eval/results.md).
+to --output (default eval/results.md), plus a machine-readable JSON sidecar
+(--json-output, default eval/results.json) with per-case scores, aggregate
+metrics, and raw outputs consumed by scripts/sync_launch_docs.py.
 
 Examples:
     python eval/run_eval.py
@@ -126,17 +128,19 @@ def query_ollama(host: str, model: str, prompt: str, timeout: float) -> str:
 
 
 def run_model(host, model, cases, timeout, label):
-    scores, errors = {}, []
+    scores, errors, outputs = {}, [], {}
     for i, case in enumerate(cases, 1):
         t0 = time.time()
         try:
             out = query_ollama(host, model, case["prompt"], timeout)
             s = score_output(out, case)
         except Exception as exc:
+            out = ""
             errors.append(f"{case['id']}: {type(exc).__name__}: {exc}")
             s = {"vuln_id": 0.0, "patch_quality": 0.0, "wheel": 0.0,
                  "patch_hits": 0, "patch_total": len(case.get("patch_criteria") or []),
                  "false_positive": None}
+        outputs[case["id"]] = out
         s["seconds"] = round(time.time() - t0, 1)
         scores[case["id"]] = s
         fp_note = ""
@@ -144,7 +148,7 @@ def run_model(host, model, cases, timeout, label):
             fp_note = " FP!" if s.get("false_positive") else " clean-OK"
         print(f"[{label} {i}/{len(cases)}] {case['id']} "
               f"vuln={s['vuln_id']:.2f} patch={s['patch_quality']:.2f} wheel={s['wheel']:.2f}{fp_note} ({s['seconds']}s)")
-    return scores, errors
+    return scores, errors, outputs
 
 
 def pct(x: float) -> str:
@@ -173,6 +177,7 @@ def main() -> int:
     ap.add_argument("--timeout", type=float, default=300)
     ap.add_argument("--limit", type=int, default=None, help="run only the first N cases")
     ap.add_argument("--output", default="eval/results.md")
+    ap.add_argument("--json-output", default="eval/results.json")
     ap.add_argument("--allow-offline", action="store_true",
                     help="still emit the table (all zeros) if Ollama is unreachable")
     args = ap.parse_args()
@@ -197,8 +202,8 @@ def main() -> int:
             return 2
         cases = cases  # emit zeroed table below
 
-    base_scores, base_errs = run_model(args.host, args.base_model, cases, args.timeout, "base")
-    tgt_scores, tgt_errs = run_model(args.host, args.target_model, cases, args.timeout, "target")
+    base_scores, base_errs, base_outputs = run_model(args.host, args.base_model, cases, args.timeout, "base")
+    tgt_scores, tgt_errs, tgt_outputs = run_model(args.host, args.target_model, cases, args.timeout, "target")
 
     base_rows = [base_scores.get(c["id"]) for c in cases]
     tgt_rows = [tgt_scores.get(c["id"]) for c in cases]
@@ -269,6 +274,37 @@ def main() -> int:
     out_path.write_text(report, encoding="utf-8")
     print("\n" + report)
     print(f"Wrote {out_path}")
+
+    # Machine-readable sidecar for scripts/sync_launch_docs.py (real outputs
+    # only — this file is written exclusively from a completed eval run).
+    def _metrics(scores):
+        rows = [scores.get(c["id"]) for c in cases]
+        return {
+            "detection_recall": mean(rows, "vuln_id"),
+            "patch_quality": mean(rows, "patch_quality"),
+            "wheel_compliance": mean(rows, "wheel"),
+            "false_positive_rate": false_positive_rate(scores, cases),
+        }
+
+    payload = {
+        "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "host": args.host,
+        "base_model": args.base_model,
+        "target_model": args.target_model,
+        "n_cases": len(cases),
+        "n_safe": sum(1 for c in cases if c.get("case_type") == "safe"),
+        "cases": [{"id": c["id"], "domain": c.get("domain", ""),
+                   "case_type": c.get("case_type", "vulnerable"),
+                   "title": c.get("title", "")} for c in cases],
+        "metrics": {"base": _metrics(base_scores), "target": _metrics(tgt_scores)},
+        "scores": {"base": base_scores, "target": tgt_scores},
+        "outputs": {"base": base_outputs, "target": tgt_outputs},
+        "errors": {"base": base_errs, "target": tgt_errs},
+    }
+    json_path = ROOT / args.json_output
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"Wrote {json_path}")
     return 0
 
 

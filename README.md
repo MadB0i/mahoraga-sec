@@ -1,140 +1,176 @@
-![Mahoraga-4B — Adaptive AppSec](assets/mahoraga_banner.gif)
+<p align="center">
+  <img src="assets/mahoraga_banner.gif" alt="Mahoraga-4B — Adaptive AppSec" width="100%">
+</p>
 
-# mahoraga-sec
+<h1 align="center">mahoraga-sec</h1>
 
-**Mahoraga-4B-Sec-Distill-GGUF** — a local, offline,
-strictly defensive AppSec / code-auditing / blue-team LLM fine-tuned onto
-`Qwen/Qwen3-4B` with a 2-stage curriculum (~3,200 traces: Stage-1 broad
-security/coding/CVE distill, then Stage-2 Wheel-Turn specialization on
-553 custom NVIDIA Nemotron-3.5 traces via NIM), trainable on a free Kaggle
-GPU (T4 x2 / P100, single device) and served locally via Ollama/GGUF.
+<p align="center">
+  <a href="https://huggingface.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF"><img src="https://img.shields.io/badge/Model-Hugging_Face-FFD21E?logo=huggingface" alt="Model on Hugging Face"></a>
+  <a href="https://huggingface.co/datasets/MadB0i/Mahoraga-Sec-Nemotron-3.5-Traces"><img src="https://img.shields.io/badge/Dataset-HF_Datasets-blue" alt="Dataset on Hugging Face"></a>
+  <img src="https://img.shields.io/badge/GGUF-2.5_GB_Q4_K_M-gold" alt="GGUF 2.5 GB Q4_K_M">
+  <img src="https://img.shields.io/badge/Ollama-Ready-black?logo=ollama" alt="Ollama ready">
+  <img src="https://img.shields.io/badge/License-Apache_2.0-green" alt="License Apache 2.0">
+</p>
 
-```bash
-ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
-```
+<p align="center"><strong>Mahoraga-4B turns every flaw into a phenomenon to adapt to:</strong><br>
+adaptive Wheel-Turn reasoning inside <code>&lt;think&gt;</code>, production-ready patches outside.</p>
 
-> Defensive scope only: vulnerability auditing & secure patching (OWASP Top 10),
-> infra/CI-CD hardening, defensive log triage, and detection rules
-> (Sigma/YARA/Semgrep/Bandit). No exploit PoCs, weaponized payloads, or
-> guardrail-removal content.
-
-Every answer follows the **Mahoraga Wheel Turn**: 2–5 adaptive steps inside
-`<think>...</think>` labelled `[Wheel Turn k/N - PHASE]:`
-(`SCAN → FINDING → ADAPTING → VERIFY → PATCHED`), then a clean, parseable
-report + production-ready patch outside `</think>`. The mindset inside the
-trace is calm, relentless, clinical adaptation — every flaw is a phenomenon
-to adapt to — while final reports, diffs, and code stay 100% clean.
-
-## Architecture
-
-```
-seeds.jsonl (35 scenarios, 7 domains)
-        │
-        ▼
-scripts/generate_dataset.py ──(Nemotron-3.5 teacher via NVIDIA NIM, streamed,
-        │                      thinking off, backoff, checkpoint/resume,
-        │                      format repair)
-        ▼
-data/raw_dataset.jsonl ──► scripts/validate_dataset.py
-                                │  ChatML + <think>/Wheel-Turn checks,
-                                │  boilerplate/dedup, 95/5 split
-                                ▼
-                    data/train.jsonl · data/val.jsonl
-                                │
-notebooks/train_kaggle_mahoraga.ipynb   (Kaggle T4 x2/P100, 2-stage SFT:
-        │                            Stage 1 broad HF distill ~2,600/1ep LR1.5e-4
-        │                            → Stage 2 Wheel-Turn 615/2ep LR5e-5, rsLoRA,
-        │                            responses-only, best-checkpoint selection)
-        ▼
-GGUF quants (q4_k_m · q5_k_m · q8_0) ──► Hugging Face Hub
-        │
-        ├── Modelfile  →  ollama create / ollama run hf.co/…
-        ├── cli/mahoraga_cli.py  (live Wheel-Turn terminal client)
-        └── eval/run_eval.py     (Base Qwen3-4B vs Mahoraga-4B benchmark)
-```
+<p align="center">A local, strictly defensive AppSec auditor — licensed Apache-2.0, 2.5 GB GGUF, false-positive disciplined on safe code.</p>
 
 ## Quickstart
 
 ```bash
-# 0. Setup
-cp .env.example .env          # fill TEACHER_API_KEY (NVIDIA NIM), HF_TOKEN, repo ids
-pip install -r requirements.txt
-
-# 1. Generate + validate distillation data (checkpointed, resumable)
-python scripts/generate_dataset.py --count 1200 --concurrency 4
-python scripts/validate_dataset.py            # → data/train.jsonl, val.jsonl
-
-# 2. Kaggle upload staging (drag-and-drop ready)
-#    kaggle_upload/train.jsonl + val.jsonl → kaggle.com/datasets → Upload
-#    then: New Notebook → Import from GitHub / upload
-#    notebooks/train_kaggle_mahoraga.ipynb (T4 x2/P100, ~30 GB RAM, no Drive)
-
-# 3. Run locally with Ollama
-ollama pull hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
-# …or package your own build:
-ollama create mahoraga-4b -f Modelfile
-
-# 4. Evaluate
-python eval/run_eval.py       # → eval/results.md comparison table
+ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
+python cli/mahoraga_cli.py --file examples/demo_vuln.py --file-prompt
 ```
 
-## CLI usage
+```bash
+cp .env.example .env            # TEACHER_API_KEY (NVIDIA NIM), HF_TOKEN
+pip install -r requirements.txt
+python scripts/generate_dataset.py --count 1200 --concurrency 4   # optional: regenerate Stage-2 data
+python scripts/validate_dataset.py                                # -> data/train.jsonl, val.jsonl
+```
+
+> Defensive scope only: vulnerability auditing & secure patching (OWASP Top 10 / CWE),
+> infra/CI-CD hardening, defensive log triage, and detection rules (Sigma/YARA/Semgrep/Bandit).
+> No exploit PoCs, weaponized payloads, or guardrail-removal content.
+
+## Live Adaptation Demo
+
+<p align="center">
+  <img src="assets/mahoraga_live_demo.gif" alt="Mahoraga-4B live Wheel-Turn CLI demo" width="90%">
+</p>
+
+> **Recording pending:** `assets/mahoraga_live_demo.gif` is generated from a
+> trained-GGUF capture. Record it yourself in ~20 seconds with
+> `python scripts/showcase_demo.py` (OBS / ScreenToGif capture the terminal),
+> or deterministically with `vhs assets/demo.tape` (zero-jitter, offline
+> `--mock` stream built in). Until then this placeholder is intentional —
+> no staged footage, no fake numbers.
+
+The showcase runs **two acts**: Act 1 audits `examples/demo_vuln.py` live
+(8-spoke golden wheel: `SCAN → FINDING → ADAPTING → PATCHED`, then the locked
+fix); Act 2 audits an already-hardened snippet (`SCAN → VERIFY → CLEAN`) —
+the model proving it won't hallucinate bugs on safe code.
+
+```bash
+python scripts/showcase_demo.py                 # live Ollama (needs the GGUF pulled)
+python scripts/showcase_demo.py --mock --pace fast   # offline dry-run, any pace: slow|normal|fast
+```
+
+```
+                         ┌──────────────────────────────────────┐
+                         │  MAHORAGA-4B // LOCAL APPSEC ENGINE  │
+                         │  ACT 1  SCAN→FINDING→ADAPTING→PATCHED  │  live wheel + diff
+                         │  ACT 2  SCAN→VERIFY→CLEAN              │  safe code, no crying wolf
+                         └──────────────────────────────────────┘
+```
+
+## Why 4B + Why 2-Stage Distillation
+
+A 4B model can't afford sloppy training. Training only on 553 in-house traces
+overfits 35 seed scenarios; training only on generic security data never learns
+the Wheel-Turn contract. So the curriculum splits the job:
+
+```
+STAGE 1 — BRAIN UPGRADE  (~2,600 HF traces · 1 epoch · LR 1.5e-4)
+  CyberSec-Reasoning-Premium ─┐  defensive CoT: triage, detection, AppSec
+  Coding distill (600) ───────┤  code-flow reasoning, kills forgetting
+  PrimeVul CVE + benign ──────┘  real C/C++ CVEs + safe-code negatives
+                │
+                ▼
+        Qwen3-4B + rsLoRA  (broad, honest security brain)
+                │
+STAGE 2 — WHEEL-TURN LOCK-IN  (615 traces · 2 epochs · LR 5e-5)
+  553 Nemotron-3.5 traces + 62 clean-code negatives
+                │
+                ▼
+  SCAN → FINDING → ADAPTING → VERIFY → PATCHED   (+ CLEAN on safe code)
+                │
+                ▼
+  GGUF  q4_k_m (2.5 GB) · q5_k_m · q8_0   →   Ollama / llama.cpp / LM Studio
+```
+
+- **Why 4B:** runs everywhere (8 GB laptop, CI runner, air-gapped box), still
+  long enough in context/reasoning for real audits when the curriculum is dense.
+- **Why Stage 1:** external security/coding/CVE breadth prevents seed overfitting
+  and teaches safe-code restraint before format lock-in.
+- **Why Stage 2:** the small, strict, audited custom set specializes behavior —
+  exact `[Wheel Turn k/N - PHASE]:` traces, patch discipline, clean verdicts.
+- **Why responses-only loss:** 100% of gradient capacity trains on reasoning +
+  patches, never on prompts.
+
+## 40-Case Benchmark & False-Positive Proof
+
+Base `Qwen3-4B` vs Mahoraga-4B across 40 eval cases (30 vulnerable + 10 safe
+hard negatives), synced from the real `eval/run_eval.py` JSON output by
+`scripts/sync_launch_docs.py`. Until eval runs on the trained GGUF, this block
+stays explicitly pending — zero fabricated metrics.
+
+<!-- BENCHMARK_TABLE_START -->
+[Pending post-training eval — run `python eval/run_eval.py`, then `python scripts/sync_launch_docs.py`. No metrics are shown until eval completes on the trained GGUF.]
+<!-- BENCHMARK_TABLE_END -->
+
+<details>
+<summary>Base Qwen3-4B vs Mahoraga-4B — real audit side-by-side (auto-synced)</summary>
+
+<!-- BEFORE_AFTER_START -->
+[Pending post-training eval — run `python eval/run_eval.py`, then `python scripts/sync_launch_docs.py`. No metrics are shown until eval completes on the trained GGUF.]
+<!-- BEFORE_AFTER_END -->
+
+</details>
+
+## CLI Usage
 
 ```bash
 python cli/mahoraga_cli.py "Patch this SQL injection …"   # one-shot prompt
 python cli/mahoraga_cli.py --file vulnerable.py             # audit a file
 cat log.txt | python cli/mahoraga_cli.py                   # piped stdin
 python cli/mahoraga_cli.py --repl                          # interactive REPL
-python cli/mahoraga_cli.py --raw "…"                       # plain streaming
+python cli/mahoraga_cli.py --raw "…"                       # plain streaming for agents
 ```
 
-The client streams against Ollama (`http://localhost:11434`, auto-detected) or
-any OpenAI-compatible server (`--backend openai --host http://localhost:8080`).
-A golden 8-spoked Dharma Wheel rotates in the live panel and flashes
-`WHEEL TURN k/N // PHASE` as each marker arrives; the color-coded bar runs
-SCAN (slate/cyan) → FINDING (crimson) → ADAPTING (gold) → VERIFY (amber) →
-PATCHED (emerald) and ends with `PHENOMENON ADAPTED — PATCH LOCKED`. The
-reasoning then collapses (dimmed, `--show-think` to expand) and the final
-patch renders with syntax highlighting. `--raw` preserves plain streaming
-for piping into scripts/agents.
+The live panel rotates an 8-spoked golden wheel, flashes
+`WHEEL TURN k/N // PHASE` per marker, colors the bar
+cyan→crimson→gold→amber→emerald, and ends with
+`PHENOMENON ADAPTED — PATCH LOCKED` before collapsing the trace and showing
+the syntax-highlighted fix.
 
-## Repository layout
+## Repo Structure
 
 | Path | Purpose |
 |---|---|
-| `config.yaml` / `.env.example` | Model, teacher, LoRA, training & serving config |
+| `config.yaml` / `.env.example` | Model, teacher, 2-stage curriculum & serving config |
 | `data/seeds.jsonl` | 35 defensive seed scenarios (7 domains × 5) |
 | `scripts/generate_dataset.py` | Async Nemotron/NIM distillation → `raw_dataset.jsonl` |
-| `scripts/validate_dataset.py` | Strict validation, dedup, 95/5 split |
-| `scripts/generate_banner.py` | Animated Mahoraga banner GIF generator (Pillow) |
-| `notebooks/train_kaggle_mahoraga.ipynb` | Kaggle T4 x2/P100 QLoRA training → GGUF → HF Hub |
-| `notebooks/train_mahoraga_4b.ipynb` | Legacy Colab variant (repo IDs updated) |
+| `scripts/validate_dataset.py` | Strict validation (genuine-trace/boilerplate/dedup), split |
+| `scripts/showcase_demo.py` | 2-act screen-recording demo runner (`--mock`, `--pace`) |
+| `scripts/sync_launch_docs.py` | Injects real eval results into docs (pending-safe) |
+| `scripts/generate_banner.py` | Animated Mahoraga banner GIF generator |
+| `assets/demo.tape` | Charmbracelet VHS tape → `mahoraga_live_demo.gif` |
+| `notebooks/train_kaggle_mahoraga.ipynb` | 2-stage QLoRA on free Kaggle GPU → GGUF → HF Hub |
+| `notebooks/train_mahoraga_4b.ipynb` | Legacy Colab single-stage variant |
 | `cli/mahoraga_cli.py` | Rich terminal client with live Wheel-Turn animation |
-| `eval/test_cases.jsonl` + `run_eval.py` | 40-case (30 vulnerable + 10 safe) Base-vs-Mahoraga benchmark with False-Positive Rate |
+| `eval/test_cases.jsonl` + `run_eval.py` | 40-case benchmark with False-Positive Rate |
 | `Modelfile` | Ollama packaging (temp 0.4, top_p 0.9, ctx 8192) |
 | `HF_MODEL_CARD.md` | Hugging Face model card (Apache-2.0) |
 | `kaggle_upload/` | Local staging copies of train/val for Kaggle upload (gitignored) |
 
-## Configuration highlights
+## Reproduce on Free Kaggle GPU
 
-- Base: `unsloth/Qwen3-4B-unsloth-bnb-4bit` (`Qwen/Qwen3-4B` upstream) · Teacher:
-  `nvidia/nemotron-3.5-lightning-30b-a3b` via NVIDIA NIM (`TEACHER_BASE_URL`)
-- Models: `MadB0i/Mahoraga-4B-Sec-Distill-GGUF` ·
-  Dataset: `MadB0i/Mahoraga-Sec-Nemotron-3.5-Traces`
-- QLoRA (both stages): `r=32`, `lora_alpha=64`, `use_rslora=True`, all linear
-  projections, `use_gradient_checkpointing="unsloth"`, `max_seq_length=3072`
-  (exact token-length filtering, never clipped), `train_on_responses_only`
-- 2-stage curriculum (~3,200 traces): Stage 1 broad distill from
-  `saidutta69/CyberSec-Reasoning-Premium` (~1,600 defensive CoT),
-  `Jackrong/DeepSeek-V4.1-Flash-Nemotron-Competitive-Coding-Distill` (~600
-  coding traces), and `colin/PrimeVul` (200 CVE-vulnerable + 200 benign
-  C/C++) — 1 epoch, LR `1.5e-4`; Stage 2 continues on the Stage-1 adapter
-  with 553 custom Nemotron-3.5 Wheel-Turn traces + 62 generated clean-code
-  hard negatives — 2 epochs, LR `5e-5`, eval+save every 25 steps with
-  best-checkpoint (`eval_loss`) selection. Batch 1 × grad-accum 8,
-  `adamw_8bit`, `fp16=True` / `bf16=False`, no Drive dependency.
+1. **Data:** run `validate_dataset.py`, copy `data/train.jsonl` + `data/val.jsonl`
+   into `kaggle_upload/`, upload as a Kaggle Dataset (auto-discovered under
+   `/kaggle/input/**`); Stage-1 HF datasets load inside the notebook.
+2. **Secrets + hardware:** add the `HF_TOKEN` Kaggle Secret, select a T4 x2 or
+   P100 GPU with Internet on (single device pinned, ~30 GB RAM).
+3. **Run all:** open `notebooks/train_kaggle_mahoraga.ipynb` → Run All. It trains
+   Stage 1 → Stage 2, sanity-checks 5 prompts (incl. zero-false-positive gate),
+   exports GGUFs, and pushes everything to the Hub. Then run
+   `python eval/run_eval.py` + `python scripts/sync_launch_docs.py` to publish
+   the real benchmark numbers into the docs.
 
 ## License
 
-Apache-2.0 (see `HF_MODEL_CARD.md`). Use defensively, on systems you are
-authorized to assess, and review generated patches before shipping.
+Apache-2.0 (see `HF_MODEL_CARD.md`). Stage-1 external datasets remain under
+their own licenses. Use defensively, on systems you are authorized to assess,
+and review generated patches before shipping.

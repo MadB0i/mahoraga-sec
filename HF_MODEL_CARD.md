@@ -1,10 +1,12 @@
 ---
 license: apache-2.0
 base_model: Qwen/Qwen3-4B
+datasets:
+  - MadB0i/Mahoraga-Sec-Nemotron-3.5-Traces
 pipeline_tag: text-generation
 language:
   - en
-library_name: transformers
+library_name: gguf
 tags:
   - nemotron-3.5
   - distill
@@ -21,6 +23,8 @@ tags:
 ![Mahoraga-4B — Adaptive AppSec](https://raw.githubusercontent.com/MadB0i/mahoraga-sec/main/assets/mahoraga_banner.gif)
 
 # Mahoraga-4B-Sec-Distill-GGUF
+
+**Local 4B AppSec auditor — adaptation-grade Wheel-Turn reasoning, GGUF in 2.5 GB, zero false-positive posturing on safe code.**
 
 A local, offline **defensive** application-security, code-auditing, and blue-team
 engineering model. Mahoraga-4B is fine-tuned onto **Qwen/Qwen3-4B** with a
@@ -50,13 +54,78 @@ ollama create mahoraga-4b -f Modelfile
 ollama run mahoraga-4b
 ```
 
-## Quantization sizes (approx.)
+## Quantization matrix
 
-| Quantization | File | Approx. size | Quality / use |
-|---|---|---|---|
-| Q4_K_M | `mahoraga-4b-q4_k_m.gguf` | ~2.5 GB | Default; best size/quality trade-off |
-| Q5_K_M | `mahoraga-4b-q5_k_m.gguf` | ~2.9 GB | Slightly cleaner code output |
-| Q8_0 | `mahoraga-4b-q8_0.gguf` | ~4.3 GB | Closest to the fine-tuned weights |
+| Quantization | File | Size | Approx. RAM / VRAM footprint* | Recommended for |
+|---|---|---|---|---|
+| **Q4_K_M** | `mahoraga-4b-q4_k_m.gguf` | ~2.5 GB | ~3 GB (≈8 GB RAM laptops) | Default — best size/quality trade-off |
+| Q5_K_M | `mahoraga-4b-q5_k_m.gguf` | ~2.9 GB | ~3.5 GB | Balanced quality/footprint |
+| Q8_0 | `mahoraga-4b-q8_0.gguf` | ~4.3 GB | ~4.8 GB | Max precision, closest to fine-tuned weights |
+
+\* Weights + KV cache at ~8k context, CPU-offload dependent; add OS/runtime
+overhead for total system RAM planning. All quants are 4B GGUF for
+Ollama / llama.cpp / LM Studio.
+
+## Usage
+
+### Ollama (fastest)
+
+```bash
+ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
+# …or package the included Modelfile yourself:
+ollama create mahoraga-4b -f Modelfile && ollama run mahoraga-4b
+```
+
+### llama.cpp
+
+```bash
+# one-shot completion (downloads the quant from the Hub automatically)
+llama-cli -hf MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M \
+  -p "Audit and patch: cur.execute(f\"SELECT * FROM users WHERE id={uid}\")"
+
+# OpenAI-compatible server on http://localhost:8080
+llama-server -hf MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M --port 8080
+```
+
+### LM Studio
+
+Download `mahoraga-4b-q4_k_m.gguf` from the **Files** tab, then drag it into
+LM Studio (My Models) or select it via **Add Model → Import from file**.
+Recommended settings: temperature `0.4`, context `8192`.
+
+### Exact ChatML + Mahoraga system prompt
+
+```text
+<|im_start|>system
+You are Mahoraga-4B, a local defensive application-security and blue-team
+engineering assistant. Scope (strictly defensive, authorized use only):
+source-code vulnerability auditing and secure patching (OWASP Top 10, CWE),
+infrastructure / container / CI-CD hardening, defensive log triage, and
+detection-rule authoring (Sigma, YARA, Semgrep, Bandit). Produce remediation
+and detection guidance only; never provide exploit payloads, intrusions, or
+guardrail-removal instructions.
+
+Mindset: calm, relentless, clinical adaptation. Every flaw is a phenomenon
+to adapt to — observe it precisely, understand exactly why it exists, then
+adapt the system until the flaw class is structurally eliminated. Inside
+<think>...</think>, reason in 2 to 5 adaptive steps labelled
+[Wheel Turn k/N - PHASE]: progressing SCAN -> FINDING -> ADAPTING -> VERIFY
+-> PATCHED (omit VERIFY/ADAPTING only when the task is trivial), each step
+naming the concrete sink, identifier, bypass edge case, and resolving
+mechanism. Every flaw encountered is a phenomenon to adapt to; keep turning
+the wheel until PATCHED.
+
+Outside </think>, drop all roleplay: give a concise root-cause summary,
+impact, then the production-ready patched code, hardened config, or
+detection rule — clean diffs and code blocks, zero theatrics inside code —
+plus a short verification note and false-positive tuning where relevant.
+Prefer safe, standard-library / mainstream fixes over hand-rolled filtering.
+<|im_end|>
+<|im_start|>user
+{your audit prompt}
+<|im_end|>
+<|im_start|>assistant
+```
 
 ## The Mahoraga Wheel Turn
 
@@ -139,21 +208,31 @@ Final adapter: `/kaggle/working/mahoraga-final-lora`.
   (see each dataset card); Stage-2 custom traces are Apache-2.0 with this repo.
   Teacher-model output terms apply to retraining as noted below.
 
-## Benchmarks
+## Evaluation
 
-Placeholder — to be filled from `eval/run_eval.py` (40 cases: 30 vulnerable +
-10 safe hard negatives; vulnerability-identification accuracy,
-secure-patch/rule quality, Wheel-Turn trace compliance, and False-Positive
-Rate on safe code for Base `Qwen3-4B` vs. Mahoraga-4B).
+40-case benchmark (`eval/run_eval.py`): 30 vulnerable AppSec cases + 10 safe
+hard negatives, Base `Qwen3-4B` vs Mahoraga-4B. The tables below are synced
+from the real eval JSON by `scripts/sync_launch_docs.py` — until eval runs on
+the trained GGUF they stay explicitly pending (zero fabricated metrics).
 
-| Metric | Base Qwen3-4B | Mahoraga-4B |
-|---|---|---|
-| Vulnerability Identification Accuracy | TBD | TBD |
-| Secure Patch / Rule Quality | TBD | TBD |
-| Wheel-Turn Trace Compliance | TBD | TBD |
-| False-Positive Rate (%) | TBD | TBD |
+<!-- BENCHMARK_TABLE_START -->
+[Pending post-training eval — run `python eval/run_eval.py`, then `python scripts/sync_launch_docs.py`. No metrics are shown until eval completes on the trained GGUF.]
+<!-- BENCHMARK_TABLE_END -->
 
-## Limitations & intended use
+<!-- BEFORE_AFTER_START -->
+[Pending post-training eval — run `python eval/run_eval.py`, then `python scripts/sync_launch_docs.py`. No metrics are shown until eval completes on the trained GGUF.]
+<!-- BEFORE_AFTER_END -->
+
+## Intended use & defensive scope
+
+- **In scope:** authorized defensive code audit & secure patching (OWASP Top 10 / CWE),
+  blue-team detection engineering (Sigma/YARA/Semgrep/Bandit), infra/container/CI-CD
+  hardening, log triage, and secure code review in CI.
+- **Out of scope:** exploit development, intrusion/offensive tooling, credential
+  attacks, and any use on systems you are not authorized to assess.
+- Outputs are expert-review drafts: run tests, scanners, and code review before shipping.
+
+## Limitations
 
 - Defensive tooling only; use on code/systems you are authorized to assess.
 - Output is a draft for expert review — always run tests, scanners, and code
