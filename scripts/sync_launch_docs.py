@@ -44,15 +44,65 @@ def _pct(x: float) -> str:
 
 def benchmark_table(payload: dict) -> str:
     m = payload["metrics"]
+    n_safe = payload.get("n_safe", 10)
     lines = [
-        f"40-case benchmark (30 vulnerable + {payload.get('n_safe', 10)} safe hard negatives) — "
+        f"40-case benchmark (30 vulnerable + {n_safe} safe hard negatives) — "
         f"Base `Qwen3-4B` vs Mahoraga-4B, generated {payload.get('generated_at', 'n/a')}.",
         "",
-        "| Metric | Base Qwen3-4B | Mahoraga-4B |",
-        "|---|---|---|",
+        "| Metric | Base Qwen3-4B | Mahoraga-4B | Δ (Mahoraga − Base) |",
+        "|---|---|---|---|",
     ]
     for key, label in METRIC_LABELS:
-        lines.append(f"| {label} | {_pct(m['base'][key])} | {_pct(m['target'][key])} |")
+        if key == "false_positive_rate":
+            label = f"False-Positive Rate (%) (lower is better, n={n_safe} safe)"
+        b, t = m["base"][key], m["target"][key]
+        lines.append(f"| {label} | {_pct(b)} | {_pct(t)} | {(t - b) * 100:+.1f} pts |")
+    comb_keys = ("detection_recall", "patch_quality", "wheel_compliance")
+    b_all = sum(m["base"][k] for k in comb_keys) / 3
+    t_all = sum(m["target"][k] for k in comb_keys) / 3
+    lines.append(f"| **Combined Score** | **{_pct(b_all)}** | **{_pct(t_all)}** | "
+                 f"**{(t_all - b_all) * 100:+.1f} pts** |")
+
+    # Per-domain combined score, computed from per-case scores in the payload.
+    scores = payload.get("scores", {})
+    by_domain: dict[str, list[str]] = {}
+    for c in payload.get("cases", []):
+        by_domain.setdefault(c.get("domain", "unknown"), []).append(c["id"])
+
+    def domain_combined(side: str, ids: list[str]) -> float:
+        vals = []
+        for cid in ids:
+            s = scores.get(side, {}).get(cid)
+            if s:
+                vals.append((s["vuln_id"] + s["patch_quality"] + s["wheel"]) / 3)
+        return sum(vals) / len(vals) if vals else 0.0
+
+    domain_rows = []
+    won = 0
+    for domain, ids in by_domain.items():
+        b, t = domain_combined("base", ids), domain_combined("target", ids)
+        won += 1 if t > b else 0
+        domain_rows.append((domain, len(ids), b, t))
+    domain_rows.sort(key=lambda r: r[3], reverse=True)
+    lines += [
+        "",
+        "<details>",
+        f"<summary>Per-Domain Breakdown — Mahoraga wins {won}/{len(domain_rows)} domains "
+        "(combined detection/patch/wheel score)</summary>",
+        "",
+        "| Domain | n | Base Qwen3-4B | Mahoraga-4B | Δ |",
+        "|---|---|---|---|---|",
+    ]
+    for domain, n, b, t in domain_rows:
+        lines.append(f"| {domain} | {n} | {_pct(b)} | {_pct(t)} | {(t - b) * 100:+.1f} pts |")
+    lines += [
+        "</details>",
+        "",
+        f"> **Honest limitations & v2 roadmap:** Mahoraga's {_pct(m['target']['false_positive_rate'])} "
+        f"FPR (vs {_pct(m['base']['false_positive_rate'])} base) comes from defense-in-depth "
+        "over-patching on safe prompts — it proposes hardening instead of a clean verdict. "
+        "Cutting safe-code FPR is the #1 target for v2 DPO/ORPO training.",
+    ]
     return "\n".join(lines)
 
 
@@ -68,7 +118,7 @@ def before_after(payload: dict) -> str:
     if case_id is None:
         return PENDING
 
-    def excerpt(text: str, prefix: str, limit: int = 900) -> str:
+    def excerpt(text: str, prefix: str, limit: int = 1600) -> str:
         body = text.strip()[:limit]
         return "\n".join(f"{prefix} {ln}" for ln in body.splitlines())
 

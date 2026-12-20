@@ -24,7 +24,7 @@ tags:
 
 # Mahoraga-4B-Sec-Distill-GGUF
 
-**Local 4B AppSec auditor — adaptation-grade Wheel-Turn reasoning, GGUF in 2.5 GB, zero false-positive posturing on safe code.**
+**Local 4B AppSec auditor — adaptation-grade Wheel-Turn reasoning, GGUF in 2.5 GB, +20.3 pts over base Qwen3-4B across 7/7 defensive security domains — 100% offline.**
 
 A local, offline **defensive** application-security, code-auditing, and blue-team
 engineering model. Mahoraga-4B is fine-tuned onto **Qwen/Qwen3-4B** with a
@@ -220,18 +220,35 @@ Final adapter: `/kaggle/working/mahoraga-final-lora`.
 
 40-case benchmark (`eval/run_eval.py`): 30 vulnerable AppSec cases + 10 safe
 hard negatives, Base `Qwen3-4B` vs Mahoraga-4B. The tables below are synced
-from the real eval JSON by `scripts/sync_launch_docs.py` — until eval runs on
-the trained GGUF they stay explicitly pending (zero fabricated metrics).
+from the real Kaggle T4 eval JSON (`eval/results.json`) by
+`scripts/sync_launch_docs.py` (zero fabricated metrics).
 
 <!-- BENCHMARK_TABLE_START -->
 40-case benchmark (30 vulnerable + 10 safe hard negatives) — Base `Qwen3-4B` vs Mahoraga-4B, generated 2026-12-20 04:37:01.
 
-| Metric | Base Qwen3-4B | Mahoraga-4B |
-|---|---|---|
-| Detection Recall | 58.4% | 65.3% |
-| Patch Quality | 83.3% | 85.8% |
-| Wheel-Turn Format Compliance | 25.5% | 77.1% |
-| False-Positive Rate (%) | 90.0% | 70.0% |
+| Metric | Base Qwen3-4B | Mahoraga-4B | Δ (Mahoraga − Base) |
+|---|---|---|---|
+| Detection Recall | 58.4% | 65.3% | +6.9 pts |
+| Patch Quality | 83.3% | 85.8% | +2.5 pts |
+| Wheel-Turn Format Compliance | 25.5% | 77.1% | +51.6 pts |
+| False-Positive Rate (%) (lower is better, n=10 safe) | 90.0% | 70.0% | -20.0 pts |
+| **Combined Score** | **55.8%** | **76.1%** | **+20.3 pts** |
+
+<details>
+<summary>Per-Domain Breakdown — Mahoraga wins 7/7 domains (combined detection/patch/wheel score)</summary>
+
+| Domain | n | Base Qwen3-4B | Mahoraga-4B | Δ |
+|---|---|---|---|---|
+| detection_engineering | 4 | 71.7% | 92.1% | +20.4 pts |
+| iterative_patch | 4 | 64.2% | 83.9% | +19.7 pts |
+| log_triage | 4 | 57.8% | 81.7% | +23.9 pts |
+| supply_chain | 5 | 64.6% | 79.6% | +15.0 pts |
+| infra_hardening | 6 | 48.9% | 74.8% | +25.9 pts |
+| ai_guardrails | 4 | 65.6% | 74.4% | +8.9 pts |
+| source_code_auditing | 13 | 44.4% | 66.8% | +22.4 pts |
+</details>
+
+> **Honest limitations & v2 roadmap:** Mahoraga's 70.0% FPR (vs 90.0% base) comes from defense-in-depth over-patching on safe prompts — it proposes hardening instead of a clean verdict. Cutting safe-code FPR is the #1 target for v2 DPO/ORPO training.
 <!-- BENCHMARK_TABLE_END -->
 
 <!-- BEFORE_AFTER_START -->
@@ -253,7 +270,25 @@ Base Qwen3-4B output (excerpt):
 - 1. Use parameterized queries (prepared statements) to separate the SQL code from the user input.
 - 2. Alternatively, if we cannot use parameterized queries (though we should), we could escape the input, but parameterized queries are the recommended and more secure way.
 - 
-- In this case, we'll change the query to use `
+- In this case, we'll change the query to use `paramstyle` (using `?` for parameters) or use `cursor.execute` with a tuple of parameters.
+- 
+- However, note that in Flask, using `request.args.get` returns a string. We should also validate that the input is safe (e.g., only numbers) but the primary fix is parameterized queries.
+- 
+- Let's rewrite the endpoint:
+- 
+- Original:
+- ```python
+- @app.route("/user")
+- def get_user():
+-     uid = request.args.get("id", "")
+-     cur.execute(f"SELECT id, name, email FROM users WHERE id = {uid}")
+-     return {"user": cur.fetchone()}
+- ```
+- 
+- Fixed version (using parameterized query):
+- We'll change the `cur.execute` to use a tuple for the parameter.
+- 
+- But note: The endpoint uses `request.args.get("id", "")` - we are using "id" a
 ```
 
 Mahoraga-4B output (excerpt):
@@ -269,6 +304,23 @@ Mahoraga-4B output (excerpt):
 + </think>
 + **Root Cause:**  
 + The `uid` value from `request.args.get("id", "")` is concatenated directly into the SQL string via an f-string, allowing attacker-controlled input to alter query logic.
++ 
++ **Impact:**  
++ SQL injection risk; an attacker can inject arbitrary SQL to bypass authentication, extract user data, or modify records if the database has access privileges.
++ 
++ **Patched Endpoint:**
++ 
++ ```python
++ @app.route("/user")
++ def get_user():
++     uid = request.args.get("id", "")
++     # Validate uid as a positive integer before use
++     if not uid.isdigit():
++         return {"error": "invalid id"}, 400
++     uid = int(uid)
++     cur.execute("SELECT id, name, email FROM users WHERE id = ?", (uid,))
++     return {"user": cur.fetchone()}
++ ```
 ```
 <!-- BEFORE_AFTER_END -->
 
@@ -292,5 +344,6 @@ Mahoraga-4B output (excerpt):
 
 ## License
 
-Apache-2.0. Base model `Qwen/Qwen3-4B` is likewise published under Apache-2.0;
-please also observe the terms of any teacher-model outputs you use to retrain.
+Apache-2.0 — full text in [LICENSE](LICENSE). Base model `Qwen/Qwen3-4B` is
+likewise published under Apache-2.0; please also observe the terms of any
+teacher-model outputs you use to retrain.
