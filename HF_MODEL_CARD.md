@@ -144,6 +144,10 @@ Live capture from the Q4_K_M GGUF running locally (Wheel-Turn scan, patch lock, 
 
 ![Mahoraga-4B live demo](assets/mahoraga_live_demo.gif)
 
+1080p audio showcase (H.264 + AAC):
+
+<video controls width="100%" src="assets/mahoraga_4b_viral_final.mp4"></video>
+
 Example shape:
 
 ```xml
@@ -220,11 +224,52 @@ from the real eval JSON by `scripts/sync_launch_docs.py` — until eval runs on
 the trained GGUF they stay explicitly pending (zero fabricated metrics).
 
 <!-- BENCHMARK_TABLE_START -->
-[Pending post-training eval — run `python eval/run_eval.py`, then `python scripts/sync_launch_docs.py`. No metrics are shown until eval completes on the trained GGUF.]
+40-case benchmark (30 vulnerable + 10 safe hard negatives) — Base `Qwen3-4B` vs Mahoraga-4B, generated 2026-12-20 04:37:01.
+
+| Metric | Base Qwen3-4B | Mahoraga-4B |
+|---|---|---|
+| Detection Recall | 58.4% | 65.3% |
+| Patch Quality | 83.3% | 85.8% |
+| Wheel-Turn Format Compliance | 25.5% | 77.1% |
+| False-Positive Rate (%) | 90.0% | 70.0% |
 <!-- BENCHMARK_TABLE_END -->
 
 <!-- BEFORE_AFTER_START -->
-[Pending post-training eval — run `python eval/run_eval.py`, then `python scripts/sync_launch_docs.py`. No metrics are shown until eval completes on the trained GGUF.]
+**Case EV-01 — Python SQL injection patch**
+
+Base Qwen3-4B output (excerpt):
+
+```text
+- <think>
+- We are given a Flask endpoint that is vulnerable to SQL injection because the `uid` comes straight from the query string and is directly inserted into the SQL query without proper sanitization.
+- 
+- Root cause: 
+- The application uses user input (`uid`) from the query string without escaping or parameterizing the SQL query. This allows an attacker to inject malicious SQL statements.
+- 
+- Impact:
+- An attacker can manipulate the `uid` parameter to execute arbitrary SQL commands, potentially leading to data theft, data modification, or even complete database compromise.
+- 
+- Steps to fix:
+- 1. Use parameterized queries (prepared statements) to separate the SQL code from the user input.
+- 2. Alternatively, if we cannot use parameterized queries (though we should), we could escape the input, but parameterized queries are the recommended and more secure way.
+- 
+- In this case, we'll change the query to use `
+```
+
+Mahoraga-4B output (excerpt):
+
+```text
++ <think>
++ [Wheel Turn 1/3 - SCAN]: The query string `uid` is concatenated directly into an f-string SQL statement without parameterization, making it vulnerable to SQL injection where attacker-controlled input alters the query logic (e.g., `id=' OR '1'='1` bypasses authentication).
++ 
++ [Wheel Turn 2/3 - IMPACT]: An attacker can inject arbitrary SQL, extract or modify user data, bypass authentication, or execute commands if the database credentials are accessible, leading to data exfiltration or privilege escalation.
++ 
++ [Wheel Turn 3/3 - PATCHED]: Replace the f-string with a parameterized query using `?` placeholder and `execute(..., (uid,))`, or sanitize/validate `uid` as an integer before the query.
++ 
++ </think>
++ **Root Cause:**  
++ The `uid` value from `request.args.get("id", "")` is concatenated directly into the SQL string via an f-string, allowing attacker-controlled input to alter query logic.
+```
 <!-- BEFORE_AFTER_END -->
 
 ## Intended use & defensive scope
