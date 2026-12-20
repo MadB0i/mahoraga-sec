@@ -26,6 +26,8 @@ tags:
 
 **Local 4B AppSec auditor — adaptation-grade Wheel-Turn reasoning, GGUF in 2.5 GB, +20.3 pts over base Qwen3-4B across 7/7 defensive security domains — 100% offline.**
 
+**Code & training:** [github.com/MadB0i/mahoraga-sec](https://github.com/MadB0i/mahoraga-sec) — live Wheel-Turn CLI, 2-stage Kaggle training notebook, and 40-case eval harness.
+
 A local, offline **defensive** application-security, code-auditing, and blue-team
 engineering model. Mahoraga-4B is fine-tuned onto **Qwen/Qwen3-4B** with a
 2-stage QLoRA curriculum (~3,200 traces: broad Stage-1 security/coding/CVE
@@ -45,8 +47,6 @@ for Ollama and llama.cpp.
 ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
 ```
 
-Published under the `MadB0i` namespace; if you fork this model, replace `MadB0i`
-above with your own Hugging Face namespace when you push your GGUFs.
 To package your own build instead, use the included `Modelfile`:
 
 ```bash
@@ -58,23 +58,15 @@ ollama run mahoraga-4b
 
 | Quantization | File | Size | Approx. RAM / VRAM footprint* | Recommended for |
 |---|---|---|---|---|
-| **Q4_K_M** | `mahoraga-4b-q4_k_m.gguf` | ~2.5 GB | ~3 GB (≈8 GB RAM laptops) | Default — best size/quality trade-off |
-| Q5_K_M | `mahoraga-4b-q5_k_m.gguf` | ~2.9 GB | ~3.5 GB | Balanced quality/footprint |
-| Q8_0 | `mahoraga-4b-q8_0.gguf` | ~4.3 GB | ~4.8 GB | Max precision, closest to fine-tuned weights |
+| **Q4_K_M** | `mahoraga-4b-Q4_K_M.gguf` | 2.50 GB | ~3 GB (≈8 GB RAM laptops) | Default — best size/quality trade-off |
+| Q5_K_M | `mahoraga-4b-Q5_K_M.gguf` | 2.89 GB | ~3.5 GB | Balanced quality/footprint |
+| Q8_0 | `mahoraga-4b-Q8_0.gguf` | 4.28 GB | ~4.8 GB | Max precision, closest to fine-tuned weights |
 
 \* Weights + KV cache at ~8k context, CPU-offload dependent; add OS/runtime
 overhead for total system RAM planning. All quants are 4B GGUF for
 Ollama / llama.cpp / LM Studio.
 
 ## Usage
-
-### Ollama (fastest)
-
-```bash
-ollama run hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
-# …or package the included Modelfile yourself:
-ollama create mahoraga-4b -f Modelfile && ollama run mahoraga-4b
-```
 
 ### llama.cpp
 
@@ -89,7 +81,7 @@ llama-server -hf MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M --port 8080
 
 ### LM Studio
 
-Download `mahoraga-4b-q4_k_m.gguf` from the **Files** tab, then drag it into
+Download `mahoraga-4b-Q4_K_M.gguf` from the **Files** tab, then drag it into
 LM Studio (My Models) or select it via **Add Model → Import from file**.
 Recommended settings: temperature `0.4`, context `8192`.
 
@@ -146,7 +138,7 @@ Live capture from the Q4_K_M GGUF running locally (Wheel-Turn scan, patch lock, 
 
 1080p audio showcase (H.264 + AAC):
 
-<video controls width="100%" src="assets/mahoraga_4b_viral_final.mp4"></video>
+<video controls width="100%" src="https://huggingface.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF/resolve/main/assets/mahoraga_4b_viral_final.mp4"></video>
 
 Example shape:
 
@@ -331,11 +323,9 @@ Mahoraga-4B output (excerpt):
   hardening, log triage, and secure code review in CI.
 - **Out of scope:** exploit development, intrusion/offensive tooling, credential
   attacks, and any use on systems you are not authorized to assess.
-- Outputs are expert-review drafts: run tests, scanners, and code review before shipping.
 
 ## Limitations
 
-- Defensive tooling only; use on code/systems you are authorized to assess.
 - Output is a draft for expert review — always run tests, scanners, and code
   review before shipping a patch or detection rule.
 - May miss novel vulnerability classes; coverage follows the seed domains above.
