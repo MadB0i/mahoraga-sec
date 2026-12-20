@@ -41,13 +41,13 @@ PACES = {
 }
 
 SAFE_SNIPPET = (
-    "Audit this already-hardened function; flag only flaws you can demonstrate:\n\n"
+    "Audit this token check. If no exploitable flaw can be demonstrated, "
+    "use 2-3 Wheel Turn steps ending with [Wheel Turn N/N - CLEAN] and say "
+    "NO VULNERABILITY FOUND.\n\n"
     "```python\n"
-    "def get_user(uid):\n"
-    "    if not str(uid).isdigit():\n"
-    "        return {'error': 'invalid id'}, 400\n"
-    "    cur.execute('SELECT id, name FROM users WHERE id = ?', (int(uid),))\n"
-    "    return {'user': cur.fetchone()}\n"
+    "import hmac\n"
+    "def check_token(provided: str, expected: str) -> bool:\n"
+    "    return hmac.compare_digest(provided, expected)\n"
     "```"
 )
 

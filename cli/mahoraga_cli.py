@@ -168,18 +168,41 @@ def render_live(buffer: str, t0: float, model: str, done: bool = False,
 
 
 def stream_ollama(client, host, model, messages):
+    """Stream Ollama chat tokens as one text block.
+
+    Newer Ollama servers return Qwen3 reasoning in `message.thinking` and the
+    final answer in `message.content`. Re-wrap the reasoning in
+    ` thinking...</think>` so the wheel/status renderer and clip recorder see
+    the same unified transcript as OpenAI-compatible endpoints.
+    """
     url = host.rstrip("/") + "/api/chat"
     payload = {"model": model, "messages": messages, "stream": True,
-               "options": {"temperature": 0.4, "top_p": 0.9, "repeat_penalty": 1.05, "num_ctx": 8192}}
+               "options": {"temperature": 0.4, "top_p": 0.9, "repeat_penalty": 1.05,
+                           "num_ctx": 8192, "num_predict": 3072}}
+    open_tag = chr(60) + "think" + chr(62)
+    close_tag = chr(60) + "/think" + chr(62)
+    think_open = think_closed = False
     with client.stream("POST", url, json=payload) as resp:
         resp.raise_for_status()
         for line in resp.iter_lines():
             if not line.strip():
                 continue
             obj = json.loads(line)
-            tok = (obj.get("message") or {}).get("content") or ""
+            msg = obj.get("message") or {}
+            thinking = msg.get("thinking") or ""
+            tok = msg.get("content") or ""
+            if thinking:
+                if not think_open:
+                    yield open_tag + "\n"
+                    think_open = True
+                yield thinking
             if tok:
+                if think_open and not think_closed:
+                    yield "\n" + close_tag + "\n"
+                    think_closed = True
                 yield tok
+    if think_open and not think_closed:
+        yield "\n" + close_tag + "\n"
 
 
 def stream_openai(client, host, model, messages):

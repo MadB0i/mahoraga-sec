@@ -20,7 +20,7 @@ tags:
   - mahoraga
 ---
 
-![Mahoraga-4B — Adaptive AppSec](https://raw.githubusercontent.com/MadB0i/mahoraga-sec/main/assets/mahoraga_banner.gif)
+![Mahoraga-4B — Adaptive AppSec](assets/mahoraga_banner.gif)
 
 # Mahoraga-4B-Sec-Distill-GGUF
 
@@ -139,6 +139,10 @@ Every answer has two parts:
    production-ready patched code, hardened config, or detection rule.
    Final reports and code stay 100% clean and technical — no roleplay
    inside code blocks.
+
+Live capture from the Q4_K_M GGUF running locally (Wheel-Turn scan, patch lock, clean verdict):
+
+![Mahoraga-4B live demo](assets/mahoraga_live_demo.gif)
 
 Example shape:
 

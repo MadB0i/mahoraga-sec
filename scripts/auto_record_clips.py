@@ -22,6 +22,7 @@ import argparse
 import importlib.util
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import httpx
@@ -124,11 +125,36 @@ class TerminalRenderer:
         return img
 
     # -- helpers ------------------------------------------------------------
+    @staticmethod
+    def _plain_glyphs(text: str) -> str:
+        """Map characters the mono font lacks to safe stand-ins.
+
+        Non-ASCII decimal digits (e.g. Arabic-Indic ٠ U+0660) become ASCII
+        digits; typographic punctuation/arrows/bars pass through; anything
+        else becomes '?' instead of rendering as a tofu box.
+        """
+        keep = "—–‘’“”…•→←↑↓█░▒▓"
+        out: list[str] = []
+        for ch in text:
+            cp = ord(ch)
+            if cp < 0x80 or 0xA0 <= cp <= 0xFF or ch in keep:
+                out.append(ch)
+            elif ch.isdigit():
+                try:
+                    out.append(str(unicodedata.decimal(ch)))
+                except (TypeError, ValueError):
+                    out.append("?")
+            else:
+                out.append("?")
+        return "".join(out)
+
     def _wrap(self, text: str, cols: int | None = None) -> list[str]:
         cols = cols or self.cols
         out: list[str] = []
-        for raw in text.splitlines():
-            s = raw.expandtabs(4)
+        for raw in self._plain_glyphs(text).splitlines():
+            if raw.strip().startswith("```"):
+                continue  # hide markdown fences; keep the code inside them
+            s = raw.replace("**", "").expandtabs(4)
             if not s:
                 out.append("")
                 continue
@@ -367,7 +393,7 @@ def main() -> int:
                     help="offline canned stream (showcase_demo mock acts)")
     ap.add_argument("--host", default="http://localhost:11434")
     ap.add_argument("--backend", choices=["ollama", "openai"], default="ollama")
-    ap.add_argument("--model", default="mahoraga-4b")
+    ap.add_argument("--model", default="hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M")
     ap.add_argument("--clips-dir", default="clips")
     ap.add_argument("--gif", default="assets/mahoraga_live_demo.gif")
     args = ap.parse_args()
@@ -398,7 +424,7 @@ def main() -> int:
 
     renderer = TerminalRenderer()
     cmd1 = "python cli/mahoraga_cli.py --file examples/demo_vuln.py --file-prompt"
-    cmd3 = 'python cli/mahoraga_cli.py "Audit this already-hardened function…"'
+    cmd3 = 'python cli/mahoraga_cli.py "Audit this token check — CLEAN if safe"'
 
     print("rendering clip1 (wheel scan) ...")
     clip1 = build_clip_frames(

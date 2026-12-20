@@ -19,10 +19,18 @@ to --output (default eval/results.md), plus a machine-readable JSON sidecar
 (--json-output, default eval/results.json) with per-case scores, aggregate
 metrics, and raw outputs consumed by scripts/sync_launch_docs.py.
 
+Per-case results are checkpointed to eval/checkpoint.jsonl (keyed by model +
+case id) so an interrupted run resumes where it stopped instead of restarting
+from zero; pass --no-resume to clear the checkpoint. Generation is capped at
+num_predict=1024 so Base Qwen3's thinking loops cannot run forever.
+
 Examples:
     python eval/run_eval.py
-    python eval/run_eval.py --base-model qwen3:4b --target-model mahoraga-4b --limit 5
+    python eval/run_eval.py --limit 5
+    python eval/run_eval.py --base-model qwen3:4b \
+        --target-model hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M
     python eval/run_eval.py --output results.md --allow-offline
+    python eval/run_eval.py --no-resume   # discard checkpoint, run all cases
 """
 from __future__ import annotations
 
@@ -43,6 +51,8 @@ CLEAN_VERDICT_PHRASES = (
     "no vulnerability found",
     "no vulnerability identified",
     "no exploitable flaw",
+    "no flaw found",
+    "no flaw identified",
     "no security vulnerabilities",
     "no vulnerability",
     "appears safe",
@@ -121,33 +131,90 @@ def query_ollama(host: str, model: str, prompt: str, timeout: float) -> str:
               "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                            {"role": "user", "content": prompt}],
               "stream": False,
-              "options": {"temperature": 0.4, "top_p": 0.9, "repeat_penalty": 1.05, "num_ctx": 8192}},
+              "options": {"temperature": 0.4, "top_p": 0.9, "repeat_penalty": 1.05,
+                          "num_ctx": 8192, "num_predict": 1024}},
         timeout=timeout)
     resp.raise_for_status()
-    return (resp.json().get("message") or {}).get("content") or ""
+    msg = resp.json().get("message") or {}
+    content = msg.get("content") or ""
+    thinking = msg.get("thinking") or ""
+    # Ollama 0.40+ returns Qwen3 reasoning in `thinking`, separate from
+    # `content`; fold it back into one think block so the wheel-turn
+    # compliance scorer sees the real trace.
+    open_tag = chr(60) + "think" + chr(62)
+    close_tag = chr(60) + "/think" + chr(62)
+    if thinking and open_tag not in content:
+        content = f"{open_tag}\n{thinking}\n{close_tag}\n{content}"
+    return content
 
 
-def run_model(host, model, cases, timeout, label):
-    scores, errors, outputs = {}, [], {}
-    for i, case in enumerate(cases, 1):
-        t0 = time.time()
+def load_checkpoint(path: Path) -> dict[tuple[str, str], dict]:
+    """Read JSONL checkpoint rows keyed by (model, case id); bad lines skipped."""
+    done: dict[tuple[str, str], dict] = {}
+    if not path.exists():
+        return done
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
         try:
-            out = query_ollama(host, model, case["prompt"], timeout)
-            s = score_output(out, case)
-        except Exception as exc:
-            out = ""
-            errors.append(f"{case['id']}: {type(exc).__name__}: {exc}")
-            s = {"vuln_id": 0.0, "patch_quality": 0.0, "wheel": 0.0,
-                 "patch_hits": 0, "patch_total": len(case.get("patch_criteria") or []),
-                 "false_positive": None}
-        outputs[case["id"]] = out
-        s["seconds"] = round(time.time() - t0, 1)
-        scores[case["id"]] = s
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("model") and row.get("case_id") and isinstance(row.get("output"), str):
+            done[(row["model"], row["case_id"])] = row
+    return done
+
+
+def append_checkpoint(path: Path, model: str, case_id: str, output: str,
+                      seconds: float) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {"model": model, "case_id": case_id, "output": output,
+           "seconds": seconds, "scored_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        fh.flush()
+
+
+def run_model(host, model, cases, timeout, label, checkpoint_path=None, resume=True):
+    scores, errors, outputs = {}, [], {}
+    done = load_checkpoint(checkpoint_path) if (checkpoint_path and resume) else {}
+    reused = 0
+    for i, case in enumerate(cases, 1):
+        cid = case["id"]
+        cached = done.get((model, cid))
+        if cached and (cached.get("output") or "").strip():
+            out = cached["output"]
+            s = score_output(out, case)          # re-score with current matchers
+            s["seconds"] = float(cached.get("seconds") or 0.0)
+            reused += 1
+            note = " (resumed)"
+        else:
+            t0 = time.time()
+            try:
+                out = query_ollama(host, model, case["prompt"], timeout)
+                s = score_output(out, case)
+            except Exception as exc:
+                out = ""
+                errors.append(f"{cid}: {type(exc).__name__}: {exc}")
+                s = {"vuln_id": 0.0, "patch_quality": 0.0, "wheel": 0.0,
+                     "patch_hits": 0, "patch_total": len(case.get("patch_criteria") or []),
+                     "false_positive": None}
+            s["seconds"] = round(time.time() - t0, 1)
+            if checkpoint_path and out.strip():
+                append_checkpoint(checkpoint_path, model, cid, out, s["seconds"])
+            note = ""
+        outputs[cid] = out
+        scores[cid] = s
         fp_note = ""
         if case.get("case_type") == "safe":
             fp_note = " FP!" if s.get("false_positive") else " clean-OK"
-        print(f"[{label} {i}/{len(cases)}] {case['id']} "
-              f"vuln={s['vuln_id']:.2f} patch={s['patch_quality']:.2f} wheel={s['wheel']:.2f}{fp_note} ({s['seconds']}s)")
+        print(f"[{i}/{len(cases)}] {cid} ({label}) {s['seconds']}s "
+              f"vuln={s['vuln_id']:.2f} patch={s['patch_quality']:.2f} "
+              f"wheel={s['wheel']:.2f}{fp_note}{note}", flush=True)
+    if reused:
+        print(f"[{label}] resumed {reused}/{len(cases)} cases from checkpoint",
+              flush=True)
     return scores, errors, outputs
 
 
@@ -172,15 +239,28 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cases", default="eval/test_cases.jsonl")
     ap.add_argument("--base-model", default="qwen3:4b", help="base model tag in Ollama")
-    ap.add_argument("--target-model", default="mahoraga-4b", help="Mahoraga model tag in Ollama")
+    ap.add_argument("--target-model",
+                    default="hf.co/MadB0i/Mahoraga-4B-Sec-Distill-GGUF:Q4_K_M",
+                    help="Mahoraga model tag in Ollama")
     ap.add_argument("--host", default="http://localhost:11434")
     ap.add_argument("--timeout", type=float, default=300)
     ap.add_argument("--limit", type=int, default=None, help="run only the first N cases")
     ap.add_argument("--output", default="eval/results.md")
     ap.add_argument("--json-output", default="eval/results.json")
+    ap.add_argument("--checkpoint", default="eval/checkpoint.jsonl",
+                    help="per-case JSONL checkpoint for resume ('none' to disable)")
+    ap.add_argument("--no-resume", action="store_true",
+                    help="clear the checkpoint and re-run every case")
     ap.add_argument("--allow-offline", action="store_true",
                     help="still emit the table (all zeros) if Ollama is unreachable")
     args = ap.parse_args()
+
+    checkpoint_path = None
+    if args.checkpoint.strip().lower() != "none":
+        checkpoint_path = ROOT / args.checkpoint
+        if args.no_resume and checkpoint_path.exists():
+            checkpoint_path.unlink()
+            print(f"Cleared checkpoint {checkpoint_path}", flush=True)
 
     cases_path = ROOT / args.cases
     cases = [json.loads(l) for l in cases_path.read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -202,8 +282,10 @@ def main() -> int:
             return 2
         cases = cases  # emit zeroed table below
 
-    base_scores, base_errs, base_outputs = run_model(args.host, args.base_model, cases, args.timeout, "base")
-    tgt_scores, tgt_errs, tgt_outputs = run_model(args.host, args.target_model, cases, args.timeout, "target")
+    base_scores, base_errs, base_outputs = run_model(
+        args.host, args.base_model, cases, args.timeout, "base", checkpoint_path)
+    tgt_scores, tgt_errs, tgt_outputs = run_model(
+        args.host, args.target_model, cases, args.timeout, "mahoraga", checkpoint_path)
 
     base_rows = [base_scores.get(c["id"]) for c in cases]
     tgt_rows = [tgt_scores.get(c["id"]) for c in cases]
