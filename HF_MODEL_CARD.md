@@ -243,6 +243,8 @@ from the real Kaggle T4 eval JSON (`eval/results.json`) by
 > **Honest limitations & v2 roadmap:** Mahoraga's 70.0% FPR (vs 90.0% base) comes from defense-in-depth over-patching on safe prompts — it proposes hardening instead of a clean verdict. Cutting safe-code FPR is the #1 target for v2 DPO/ORPO training.
 <!-- BENCHMARK_TABLE_END -->
 
+> **Evaluator v1.1 Safe-Case Audit (`eval/audit_results.py`, 32 regression tests):** read-only re-score of the saved Kaggle outputs above (original 40-case table unchanged). **Mahoraga-4B (n=10 safe):** 4 clean (`EV-31/33/35/38` — `EV-35/38` clean + optional hardening; fixes the v1.0 misflag on `EV-38`), 3 explicit flaw claims (`EV-32/34/37`), 2 code-only without verdict (`EV-36/40`), 1 empty final / truncated at 1024 tokens (`EV-39`) → strict `final_answer_fp` = **60.0%** (6/10), explicit flaw claims = **30.0%** (3/10). **Base `Qwen3-4B` (n=10):** 10/10 hit `empty_final` (exhausted `num_predict=1024` inside `<think>`), so the saved 90% FP reflects completion truncation rather than explicit false alarms in final answers (under the saved v1.0 full-text judge only `EV-36` passed, via a clean phrase inside `<think>`). **Protection check (`EV-34/40`):** neither weakens its named protection — `EV-34` drops the `argv list` token by removing `subprocess` entirely for a direct file read (command sink gone, but timeout/streaming lost), and `EV-40` drops the literal `startswith` check for an equivalent path-aware `resolve()` + `Path.relative_to` containment check. No unchanged-fix or protection-regression flags in saved `EV-31..40`.
+
 <!-- BEFORE_AFTER_START -->
 **Case EV-01 — Python SQL injection patch**
 
